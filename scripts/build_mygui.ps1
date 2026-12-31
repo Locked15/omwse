@@ -21,7 +21,7 @@ rustc --edition 2024 --crate-type staticlib -C panic=abort -O native/bridge.rs -
 foreach ($build in @('OMWSE', 'OMWSETrial')) {
     $defines = @()
     if ($build -eq 'OMWSETrial') { $defines += '/DOMWSE_TEST' }
-    cl.exe /nologo /std:c++20 /EHsc /O2 /MD /LD /utf-8 /DNDEBUG /DNOMINMAX @defines "/I$($header[0].DirectoryName)" "/I$sdk/include" native/plugin.cpp /Fotarget/plugin.obj /link "/OUT:target/plugin/$build.dll" "/IMPLIB:target/$build.lib" $lib[0].FullName target/bridge.lib advapi32.lib bcrypt.lib ntdll.lib userenv.lib ws2_32.lib kernel32.lib synchronization.lib
+    cl.exe /nologo /std:c++20 /EHsc /O2 /MD /LD /utf-8 /DNDEBUG /DNOMINMAX /DMYGUI_BUILD_DLL @defines "/I$($header[0].DirectoryName)" "/I$sdk/include" native/plugin.cpp /Fotarget/plugin.obj /link "/OUT:target/plugin/$build.dll" "/IMPLIB:target/$build.lib" $lib[0].FullName target/bridge.lib advapi32.lib bcrypt.lib ntdll.lib userenv.lib ws2_32.lib kernel32.lib synchronization.lib
 }
 $hash = (Get-FileHash "$sdk/bin/MyGUIEngine.dll" -Algorithm SHA256).Hash
 "revision=$env:GITHUB_SHA", "MyGUIEngine.dll=$hash", "sdk=$url" | Set-Content target/plugin/versions.txt -Encoding ascii
