@@ -1,5 +1,6 @@
 // Built only into the explicit acceptance fixture. Never ship this with a mod.
     int stage=0;
+    bool poor=false;
     Clock::time_point changed=Clock::now();
     std::string price,question,carrier;
     void trial() {
@@ -14,6 +15,7 @@
             std::ifstream config("OMWSE/trial.txt");
             if (!std::getline(config,carrier) || !std::getline(config,question)
                 || carrier.empty() || question.empty()) return move(-1,"disabled");
+            poor=std::filesystem::is_regular_file("OMWSE/poor.flag");
             move(1,"armed");
         } else if (stage==4 || stage==6) {
             auto* travel=windowFor("DestinationsView");
@@ -22,7 +24,7 @@
             Widget* destination=nullptr;
             for (size_t i=0;i<view->getChildCount();++i) {
                 auto* item=view->getChildAt(i);
-                if (item->getUserString("Destination")!="Balmora" || !usable(item)) continue;
+                if (item->getUserString("Destination")!="Balmora" || !item->getInheritedVisible()) continue;
                 if (destination) return move(-1,"ambiguous");
                 destination=item;
             }
@@ -30,11 +32,12 @@
             std::string fare(destination->getUserString("price"));
             if (fare.empty() || fare.size()>4 || fare[0]=='0' ||
                 fare.find_first_not_of("0123456789")!=std::string::npos) return move(-1,"bad_price");
+            if (destination->getInheritedEnabled()==poor) return move(-1,"unexpected_availability");
             if (stage==4) {
                 auto* cancel=child(travel,"CancelButton");
                 if (!usable(cancel)) return move(-1,"no_cancel");
                 price=fare;
-                move(5,"cancel price="+fare);
+                move(poor ? -1 : 5,(poor ? "disabled price=" : "cancel price=")+fare);
                 cancel->eventMouseButtonClick(cancel);
             } else {
                 if (price!=fare) return move(-1,"price_changed");

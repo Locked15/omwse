@@ -5,8 +5,8 @@
 #include <MyGUI_InputManager.h>
 #include <MyGUI_LanguageManager.h>
 #include <MyGUI_LayerManager.h>
-#include <MyGUI_Plugin.h>
-#include <MyGUI_PluginManager.h>
+#include <filesystem>
+#include <memory>
 #include <MyGUI_ScrollView.h>
 #include <MyGUI_Window.h>
 #include <algorithm>
@@ -91,7 +91,7 @@ struct View {
     std::vector<Item> items;
     bool operator==(const View&) const = default;
 };
-class Extension final : public IPlugin {
+class Extension final {
     View live;
     uint64_t ticket=0;
     Clock::time_point sent, hoverSince, nextPoll;
@@ -295,35 +295,31 @@ class Extension final : public IPlugin {
         }
     }
 public:
-    const std::string& getName() const override {
-        static const std::string name="OMWSE";
-        return name;
-    }
-    void install() override {}
-    void initialize() override {
+    void initialize() {
         Gui::getInstance().eventFrameStart+=newDelegate(this,&Extension::frame);
         trace("initialized");
     }
-    void shutdown() override {
+    void shutdown() {
         Gui::getInstance().eventFrameStart-=newDelegate(this,&Extension::frame);
         clear();
         trace("shutdown");
     }
-    void uninstall() override {}
 };
-Extension* plugin=nullptr;
+std::unique_ptr<Extension> adapter;
 }
 
-extern "C" MYGUI_EXPORT_DLL void dllStartPlugin() {
-    if (!plugin) {
-        plugin=new Extension;
-        MyGUI::PluginManager::getInstance().installPlugin(plugin);
+// Called directly by Gui during its normal lifetime, never by the DLL loader.
+namespace omwse {
+void start() {
+    std::error_code ec;
+    if (adapter || !std::filesystem::is_directory("OMWSE",ec)) return;
+    adapter=std::make_unique<Extension>();
+    adapter->initialize();
+}
+void stop() {
+    if (adapter) {
+        adapter->shutdown();
+        adapter.reset();
     }
 }
-extern "C" MYGUI_EXPORT_DLL void dllStopPlugin() {
-    if (plugin) {
-        MyGUI::PluginManager::getInstance().uninstallPlugin(plugin);
-        delete plugin;
-        plugin=nullptr;
-    }
 }

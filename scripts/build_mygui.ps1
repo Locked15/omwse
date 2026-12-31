@@ -10,7 +10,7 @@ if ((Get-FileHash target/sdk.7z -Algorithm SHA512).Hash -ne $expected) {
     throw 'OpenMW SDK checksum mismatch'
 }
 7z x -y -bso0 -otarget/sdk target/sdk.7z
-$sdk = "$PWD/target/sdk/installed/x64-windows"
+$sdk = "$PWD/target/sdk/installed/x64-windows".Replace('\','/')
 $header = @(Get-ChildItem "$sdk/include" -Recurse -Filter MyGUI_PluginManager.h)
 $lib = @(Get-ChildItem "$sdk/lib" -Filter MyGUIEngine.lib)
 if ($header.Count -ne 1 -or $lib.Count -ne 1) { throw 'Expected the MyGUI 3.4.3 plugin SDK' }
@@ -18,20 +18,45 @@ rustc --version
 rustc --edition 2024 --test native/bridge.rs -o target/test_bridge.exe
 ./target/test_bridge.exe
 rustc --edition 2024 --crate-type staticlib -C panic=abort -O native/bridge.rs -o target/bridge.lib
-foreach ($build in @('OMWSE', 'OMWSETrial')) {
-    $defines = @()
-    if ($build -eq 'OMWSETrial') { $defines += '/DOMWSE_TEST' }
-    cl.exe /nologo /std:c++20 /EHsc /O2 /MD /LD /utf-8 /DNDEBUG /DNOMINMAX /DMYGUI_BUILD_DLL @defines "/I$($header[0].DirectoryName)" "/I$sdk/include" native/plugin.cpp /Fotarget/plugin.obj /link "/OUT:target/plugin/$build.dll" "/IMPLIB:target/$build.lib" $lib[0].FullName target/bridge.lib advapi32.lib bcrypt.lib ntdll.lib userenv.lib ws2_32.lib kernel32.lib synchronization.lib
-}
 $engine = @(Get-ChildItem "$sdk/bin" -Recurse -Filter 'MyGUIEngine*.dll')
 $engine | ForEach-Object { Write-Host $_.FullName }
 if ($engine.Count -ne 1) { throw 'Expected a unique shared MyGUI engine' }
 $hash = (Get-FileHash $engine[0].FullName -Algorithm SHA256).Hash
-dumpbin /dependents target/plugin/OMWSETrial.dll
-dumpbin /exports target/plugin/OMWSETrial.dll
-"revision=$env:GITHUB_SHA", "MyGUIEngine.dll=$hash", "sdk=$url" | Set-Content target/plugin/versions.txt -Encoding ascii
+if ($hash -ne '897acbf24b2763123f86fd67bca5d1fd2fcb5fc7bab8fc77ae9431f90c0376fe') {
+    throw 'SDK library differs from the verified Windows release'
+}
+$mygui = 'dae9ac4be5a09e672bec509b1a8552b107c40214'
+if (-not (Test-Path target/mygui/.git)) {
+    git -c core.autocrlf=false clone --depth=1 --branch MyGUI3.4.3 https://github.com/MyGUI/mygui.git target/mygui
+}
+if ((git -C target/mygui rev-parse HEAD) -ne $mygui -or (git -C target/mygui status --porcelain)) {
+    throw 'Expected a clean checkout of the pinned MyGUI revision'
+}
+python -B scripts/integrate_mygui.py target/mygui/MyGUIEngine/src/MyGUI_Gui.cpp target/embed/MyGUI_Gui.cpp
+$exports = dumpbin /nologo /exports $engine[0].FullName
+$init = @($exports | Select-String -SimpleMatch '?initialise@Gui@MyGUI@@')
+if ($init.Count -notin 1,2) { throw 'Unexpected MyGUI public API' }
+$noObsolete = if ($init.Count -eq 1) { 'ON' } else { 'OFF' }
+Write-Host "Stock MyGUI: MYGUI_DONT_USE_OBSOLETE=$noObsolete"
+$workspace = $PWD.Path.Replace('\','/')
+cmake -S native -B target/embed -G Ninja -DCMAKE_BUILD_TYPE=Release `
+    "-DMYGUI_ROOT=$workspace/target/mygui" "-DMYGUI_HEADERS=$($header[0].Directory.FullName.Replace('\','/'))" `
+    "-DSDK=$sdk" "-DBRIDGE=$workspace/target/bridge.lib" "-DOUTPUT=$workspace/target/plugin" `
+    "-DOMWSE_NO_OBSOLETE=$noObsolete"
+cmake --build target/embed --parallel 4
+foreach ($variant in @('production','trial')) {
+    $binary = "target/plugin/$variant/MyGUIEngine.dll"
+    dumpbin /nologo /dependents $binary
+    $public = dumpbin /nologo /exports $binary
+    foreach ($symbol in @('?initialise@Gui@MyGUI@@','?shutdown@Gui@MyGUI@@','?frameEvent@Gui@MyGUI@@')) {
+        if (-not ($public | Select-String -SimpleMatch $symbol)) { throw "Missing $symbol" }
+    }
+}
+"revision=$env:GITHUB_SHA", "MyGUIEngine.dll=$hash", "sdk=$url", "mygui=$mygui", "dynamic_plugins=disabled" | Set-Content target/plugin/versions.txt -Encoding ascii
 Copy-Item LICENSE target/plugin/
-Get-ChildItem target/plugin -File | Get-FileHash -Algorithm SHA256 | ForEach-Object {
-    "$($_.Hash)  $(Split-Path $_.Path -Leaf)"
-} | Set-Content target/checksums -Encoding ascii
-Move-Item -Force target/checksums target/plugin/SHA256SUMS
+Copy-Item target/mygui/COPYING.MIT target/plugin/MyGUI-LICENSE.txt
+$base = (Resolve-Path target/plugin).Path
+Get-ChildItem target/plugin -File -Recurse | Where-Object Name -ne 'SHA256SUMS' | ForEach-Object {
+    $relative = [IO.Path]::GetRelativePath($base, $_.FullName).Replace('\','/')
+    "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)  $relative"
+} | Set-Content target/plugin/SHA256SUMS -Encoding ascii
