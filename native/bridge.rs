@@ -119,6 +119,27 @@ static BRIDGE: Mutex<Bridge> = Mutex::new(Bridge {
     pending: None,
 });
 
+// Opaque per-request options from an explicitly registered Lua menu. Never a command.
+static OPTIONS_HEX: Mutex<String> = Mutex::new(String::new());
+
+/// # Safety
+/// Caller supplies a readable byte slice of the supplied length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn omw_options(data: *const u8, len: usize) -> i32 {
+    if data.is_null() || len > 8192 || !len.is_multiple_of(2) {
+        return 0;
+    }
+    let bytes = unsafe { slice::from_raw_parts(data, len) };
+    if !bytes.iter().all(u8::is_ascii_hexdigit) {
+        return 0;
+    }
+    let Ok(mut value) = OPTIONS_HEX.lock() else {
+        return 0;
+    };
+    *value = String::from_utf8_lossy(bytes).into_owned();
+    1
+}
+
 fn append_hex(out: &mut String, value: &str) {
     const HEX: &[u8] = b"0123456789abcdef";
     for b in value.bytes() {
@@ -242,7 +263,16 @@ pub unsafe extern "C" fn omw_request(
             return 0;
         }
     }
-    if publish(&dir, id, out.as_bytes()).is_err() {
+    let Ok(options) = OPTIONS_HEX.lock() else {
+        return 0;
+    };
+    if !options.is_empty() {
+        out.push_str("options.v1 ");
+        out.push_str(&options);
+        out.push('\n');
+    }
+    drop(options);
+    if out.len() > MAX_REQUEST || publish(&dir, id, out.as_bytes()).is_err() {
         return 0;
     }
     state.last = id;
@@ -292,26 +322,32 @@ fn parse(p: &Pending, body: &str) -> Result<Option<(i32, String)>, ()> {
     Ok(Some((index, text)))
 }
 
+fn busy(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::NotFound
+            | io::ErrorKind::WouldBlock
+            | io::ErrorKind::Interrupted
+            | io::ErrorKind::PermissionDenied
+    ) || (cfg!(windows) && matches!(err.raw_os_error(), Some(32 | 33)))
+}
+
 fn read(p: &Pending) -> Result<Option<(i32, String)>, ()> {
     if !directory(&p.dir) {
         return Err(());
     }
     let path = p.dir.join("response.txt");
     match fs::symlink_metadata(&path) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) if busy(&err) => return Ok(None),
         Ok(m) if m.is_file() && regular(&m) && m.len() <= MAX_RESPONSE => (),
         _ => return Err(()),
     }
     let mut data = String::new();
-    let n = File::open(path)
-        .map_err(|_| ())?
-        .take(MAX_RESPONSE + 1)
-        .read_to_string(&mut data)
-        .map_err(|_| ())?;
-    if n as u64 > MAX_RESPONSE {
-        return Err(());
+    match File::open(path).and_then(|f| f.take(MAX_RESPONSE + 1).read_to_string(&mut data)) {
+        Err(err) if busy(&err) => Ok(None),
+        Ok(n) if n as u64 <= MAX_RESPONSE => parse(p, &data),
+        _ => Err(()),
     }
-    parse(p, &data)
 }
 
 /// Return 1 once for a completed ticket, 0 while waiting, -1 on rejection.

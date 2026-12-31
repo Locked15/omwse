@@ -14,10 +14,15 @@
 #include <chrono>
 #include <cstdint>
 #include <fstream>
+#if defined(OMWSE_TEST) && defined(_WIN32)
+#include <share.h>
+#include <cstdio>
+#endif
 #include <string>
 #include <vector>
 
 extern "C" int32_t omw_active();
+extern "C" int32_t omw_options(const char*, size_t);
 extern "C" void omw_release();
 extern "C" uint64_t omw_request(const char*, const char*, const char*, size_t, const char* const*, const char* const*);
 extern "C" int32_t omw_poll(uint64_t, int32_t*, char*, size_t);
@@ -99,24 +104,34 @@ struct View {
     EditBox* hint=nullptr;
     std::string actor;
     std::vector<Item> items;
+    bool sameConversation(const View& other) const {
+        return field && field==other.field && hint==other.hint && window==other.window && actor==other.actor;
+    }
     bool operator==(const View&) const = default;
 };
 class Extension final {
     View live;
     uint64_t ticket=0;
     Clock::time_point sent, hoverSince, nextPoll, checkSession{};
-    std::string kind, hover, prepared, draft;
+    std::string kind, hover, prepared, draft, submitted;
+    bool answerVisible=false;
+    static constexpr int chatHeight=108;
     bool hovered=false,disabled=false;
     void clear() {
         live={};
+        submitted.clear();
+        answerVisible=false;
         ticket=0;
         hover.clear();
         prepared.clear();
         draft.clear();
         hovered=false;
     }
-    void deactivate() {
-        disabled=true;
+    bool enabled=true,previewEnabled=true,draftsEnabled=true;
+    std::string settings;
+    Clock::time_point nextSettings{};
+    void deactivate(bool permanent=true) {
+        disabled=permanent;
         clear();
         // Reacquire widgets, including hidden windows. The old list may be gone.
         auto roots=Gui::getInstance().getEnumerator();
@@ -132,17 +147,43 @@ class Extension final {
             auto* bye=child(window,"ByeButton");
             auto* parent=bye ? bye->getParent() : nullptr;
             auto* field=parent ? parent->findWidget("OMWSE_Input") : nullptr;
-            if (!field) continue;
+            if (!field || !field->getVisible()) continue;
             field->setVisible(false);
             if (auto* hint=parent->findWidget("OMWSE_Hint")) hint->setVisible(false);
             auto* history=child(window,"History",3);
             auto* area=history ? history->getParent() : nullptr;
             auto* scroll=child(window,"VScroll");
             if (area && scroll) {
-                area->setSize(area->getWidth(),area->getHeight()+76);
-                scroll->setSize(scroll->getWidth(),scroll->getHeight()+76);
+                area->setSize(area->getWidth(),area->getHeight()+chatHeight);
+                scroll->setSize(scroll->getWidth(),scroll->getHeight()+chatHeight);
             }
         }
+    }
+    void readSettings() {
+        // MENU creates a hidden root with a versioned name. It carries no authority
+        // to open files, choose a server address or invoke game operations.
+        const std::string prefix="OMWSE_Dialogue_v1_";
+        auto roots=Gui::getInstance().getEnumerator();
+        std::string value;
+        while (roots.next()) {
+            const auto& name=roots.current()->getName();
+            if (!name.starts_with(prefix)) continue;
+            if (!value.empty() || name.size()>prefix.size()+8196) return;
+            value=name.substr(prefix.size());
+        }
+        if (value.empty() || value==settings) return;
+        if (value.size()<=4 || value[3]!='_' || value.substr(0,3).find_first_not_of("01")!=std::string::npos
+            || !omw_options(value.data()+4,value.size()-4)) return;
+        if (enabled && value[0]=='0') deactivate(false);
+        enabled=value[0]=='1';
+        previewEnabled=value[1]=='1';
+        draftsEnabled=value[2]=='1';
+        settings=value;
+        ticket=0;
+        hover.clear();
+        prepared.clear();
+        hovered=false;
+        trace("options applied "+value.substr(0,3));
     }
     bool attach(View& v) {
         auto* window=v.window;
@@ -157,21 +198,28 @@ class Extension final {
             window->setMinSize(IntSize(500,340));
             auto* area=history->getParent();
             if (area->getHeight()<160) return false;
-            area->setSize(area->getWidth(),area->getHeight()-76);
-            scroll->setSize(scroll->getWidth(),scroll->getHeight()-76);
+            area->setSize(area->getWidth(),area->getHeight()-chatHeight);
+            scroll->setSize(scroll->getWidth(),scroll->getHeight()-chatHeight);
             auto align=Align::HStretch|Align::Bottom;
             auto* hint=parent->createWidget<EditBox>("MW_TextEditClient",15,area->getTop()+area->getHeight()+1,
-                area->getWidth(),43,align,"OMWSE_Hint");
+                area->getWidth(),chatHeight-33,align,"OMWSE_Hint");
             hint->setEditReadOnly(true);
             hint->setEditMultiLine(true);
             hint->setEditWordWrap(true);
-            hint->setNeedMouseFocus(false);
-            auto* edit=parent->createWidget<EditBox>("MW_TextEdit",15,hint->getTop()+44,area->getWidth(),26,align,"OMWSE_Input");
+            hint->setNeedMouseFocus(true);
+            auto* edit=parent->createWidget<EditBox>("MW_TextEdit",15,hint->getTop()+chatHeight-32,area->getWidth(),26,align,"OMWSE_Input");
             edit->setMaxTextLength(480);
             edit->eventEditSelectAccept+=newDelegate(this,&Extension::submit);
             edit->eventEditTextChange+=newDelegate(this,&Extension::edited);
             field=edit;
             trace("field_attached");
+        }
+        if (!field->getVisible()) {
+            auto* area=history->getParent();
+            area->setSize(area->getWidth(),area->getHeight()-chatHeight);
+            scroll->setSize(scroll->getWidth(),scroll->getHeight()-chatHeight);
+            field->setVisible(true);
+            if (auto* message=parent->findWidget("OMWSE_Hint")) message->setVisible(true);
         }
         v.field=field->castType<EditBox>(false);
         auto* hint=parent->findWidget("OMWSE_Hint");
@@ -201,6 +249,7 @@ class Extension final {
                 cover->eventMouseButtonClick+=newDelegate(this,&Extension::click);
                 cover->eventMouseWheel+=newDelegate(this,&Extension::wheel);
             }
+            if (!cover->getVisible()) cover->setVisible(true);
             auto at=live.items.size()>v.items.size() ? &live.items[v.items.size()] : nullptr;
             v.items.push_back({at && at->label==label ? at->kind : classify(label), label,b,cover});
         }
@@ -219,21 +268,32 @@ class Extension final {
         nextPoll=sent+25ms;
         trace(ticket ? "sent "+kind : "request_rejected");
     }
+    void restoreQuestion() {
+        if (!submitted.empty() && live.field && live.field->getOnlyText().empty()) {
+            live.field->setOnlyText(submitted);
+            trace("question_restored");
+        }
+        submitted.clear();
+    }
     void edited(EditBox* field) {
         if (field==live.field) {
             draft.clear();
-            ticket=0;
+            if (kind!="ask") ticket=0;
             prepared.clear();
         }
     }
     void submit(EditBox* field) {
-        if (disabled || !live.field || field!=live.field || (ticket && kind=="ask") || snapshot()!=live) return;
+        if (disabled || !enabled || !live.field || field!=live.field || (ticket && kind=="ask") || snapshot()!=live) return;
         std::string query=field->getOnlyText().asUTF8();
         if (query.empty()) return;
         prepared.clear();
         draft.clear();
         request("ask",query);
-        if (ticket) field->setOnlyText("");
+        if (ticket) {
+            submitted=query;
+            field->setOnlyText("");
+            if (!answerVisible) live.hint->setOnlyText("");
+        }
     }
     void insert(const std::string& text) {
         std::string old=live.field->getOnlyText().asUTF8();
@@ -252,7 +312,7 @@ class Extension final {
             }
     }
     void click(Widget* sender) {
-        if (disabled || (ticket && kind=="ask") || snapshot()!=live) return;
+        if (disabled || !enabled || !draftsEnabled || (ticket && kind=="ask") || snapshot()!=live) return;
         for (const auto& item:live.items) {
             if (item.capture!=sender || !usable(sender)) continue;
             if (hover==item.label && !prepared.empty()) {
@@ -263,6 +323,7 @@ class Extension final {
         }
     }
     void focus(Widget* sender) {
+        if (!previewEnabled) return;
         std::string current;
         for (const auto& item:live.items)
             if (item.capture==sender) current=item.label;
@@ -286,19 +347,31 @@ class Extension final {
         auto status=omw_poll(ticket,&index,text.data(),text.size());
         if (!status && Clock::now()-sent<6s) return;
         ticket=0;
-        if (status!=1) { trace("no_reply "+kind); return; }
+        if (status!=1) {
+            trace("no_reply "+kind);
+            if (kind=="ask") restoreQuestion();
+            return;
+        }
         trace("reply "+kind);
         if (kind=="preview") {
             prepared=text.data();
-            live.hint->setOnlyText(prepared);
+            if (!answerVisible) live.hint->setOnlyText(prepared);
         } else if (kind=="click") {
             insert(text.data());
         } else if (kind=="ask") {
-            live.hint->setOnlyText(text.data());
-            if (index<0 || size_t(index)>=live.items.size() || !sessionActive()) return;
+            if (index<0) {
+                if (!text[0]) { restoreQuestion(); return; }
+                submitted.clear();
+                live.hint->setOnlyText(text.data());
+                live.hint->setTextCursor(0);
+                answerVisible=true;
+                trace("answer_displayed");
+                return;
+            }
+            if (size_t(index)>=live.items.size() || !sessionActive()) { restoreQuestion(); return; }
             auto selected=live.items[index];
             if (std::count_if(live.items.begin(),live.items.end(),[&](const Item& i){
-                return i.label==selected.label;})!=1 || !usable(selected.button)) return;
+                return i.label==selected.label;})!=1 || !usable(selected.button)) { restoreQuestion(); return; }
             trace("dispatch "+selected.kind);
             clear();
             // The original list handler performs service refusals and topic scripts.
@@ -318,13 +391,33 @@ class Extension final {
                     return deactivate();
                 }
             }
+            if (Clock::now()>=nextSettings) {
+                nextSettings=Clock::now()+150ms;
+                const bool pending=!submitted.empty();
+                readSettings();
+                if (pending && !ticket && enabled && live.field && snapshot().sameConversation(live))
+                    restoreQuestion();
+            }
+            if (!enabled) return;
             auto v=snapshot();
             if (v!=live) {
-                clear();
+                const bool refresh=v.sameConversation(live);
+                if (!refresh) clear();
                 live=std::move(v);
                 if (live.field) {
-                    live.field->setOnlyText("");
-                    live.hint->setOnlyText("");
+                    if (refresh) {
+                        // A redraw invalidates the action ticket, never the player's text.
+                        // Do not retry a command against the new list automatically.
+                        ticket=0;
+                        restoreQuestion();
+                        hover.clear();
+                        prepared.clear();
+                        hovered=false;
+                        if (!answerVisible) live.hint->setOnlyText("");
+                    } else {
+                        live.field->setOnlyText("");
+                        live.hint->setOnlyText("");
+                    }
                     trace("dialogue options="+std::to_string(live.items.size()));
                 }
             }
