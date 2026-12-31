@@ -35,8 +35,9 @@ function file:read(limit)
 end
 function file:close() closes = closes + 1 end
 
+local ui = {modes = {}, getMode = function() return mode end}
 local modules = {
-    ['openmw.interfaces'] = {UI = {getMode = function() return mode end}},
+    ['openmw.interfaces'] = {UI = ui},
     ['openmw.core'] = {getRealTime = function() return now end, isWorldPaused = function() return true end},
     ['openmw.self'] = self,
     ['openmw.storage'] = {
@@ -73,6 +74,7 @@ end
 local function enter(actor, nextMode)
     local old = mode
     mode = nextMode or 'Dialogue'
+    ui.modes = {mode}
     script.eventHandlers.UiModeChanged({oldMode = old, newMode = mode, arg = actor})
 end
 
@@ -194,6 +196,111 @@ for _, mutate in ipairs({
     npc.cell, self.cell = 'shop', 'shop'
 end
 
+-- Simulate the engine updating the live stack before dispatching its event.
+local function overlay(nextMode, target)
+    local old = mode
+    local stack = ui.modes
+    if nextMode then stack[#stack + 1] = nextMode else stack[#stack] = nil end
+    mode = stack[#stack]
+    assert(api.dialogue() == nil and api.request(service, 'between') == nil)
+    script.eventHandlers.UiModeChanged({oldMode = old, newMode = mode, arg = target})
+end
+
+enter(npc)
+local expired = assert(api.request(service, 'before travel'))
+overlay('Travel', npc)
+assert(api.dialogue() == nil and api.request(service, 'during travel') == nil)
+mailbox = reply(expired, 'ok', hex('too late'))
+tick()
+overlay('Journal')
+tick()
+overlay()
+assert(api.dialogue() == nil)
+overlay()
+assert(api.dialogue() == npc)
+local current = assert(api.request(service, 'after cancel'))
+assert(current > expired)
+tick()
+assert(#events == 3)
+overlay('Barter', npc)
+overlay()
+assert(api.dialogue() == npc)
+overlay('Journal')
+overlay()
+assert(api.dialogue() == npc)
+enter(nil)
+assert(api.dialogue() == nil)
+
+-- A different instance of the same record is not the original target.
+local other = setmetatable({id = '0x11'}, {__index = npc})
+for _, target in ipairs({other, false}) do
+    enter(npc)
+    overlay('Travel', target or nil)
+    overlay()
+    assert(api.dialogue() == nil)
+end
+enter(npc)
+overlay('Travel', npc)
+enter(other)
+assert(api.dialogue() == other)
+overlay('Travel', npc)
+overlay()
+assert(api.dialogue() == nil)
+
+for _, change in ipairs({
+    function() self.cell = 'street' end,
+    function() npc.dead = true end,
+    function() npc.valid = false end,
+    function() script.engineHandlers.onLoad({}) end,
+    function() ui.modes = nil end,
+    function() ui.modes[1] = 'Inventory' end,
+    function() mode = 'Journal' end,
+}) do
+    enter(npc)
+    overlay('Travel', npc)
+    local stack = ui.modes
+    change()
+    tick()
+    self.cell, npc.dead, npc.valid = 'shop', false, true
+    ui.modes, stack[1], mode = stack, 'Dialogue', 'Travel'
+    overlay()
+    assert(api.dialogue() == nil)
+end
+
+-- A dead NPC must also be rejected on a pop with no intervening frame.
+enter(npc)
+overlay('Travel', npc)
+npc.dead = true
+enter(nil)
+npc.dead = false
+assert(api.dialogue() == nil)
+
+-- Same top and same stack depth, but a replaced mode below Dialogue.
+mode, ui.modes = 'Dialogue', {'Interface', 'Dialogue'}
+script.eventHandlers.UiModeChanged({newMode = mode, arg = npc})
+assert(api.dialogue() == npc)
+overlay('Travel', npc)
+ui.modes[1] = 'Inventory'
+overlay()
+assert(api.dialogue() == nil)
+
+enter(npc)
+enter(npc, 'Travel') -- Replacement, not a push.
+enter(nil)
+assert(api.dialogue() == nil)
+enter(npc)
+overlay('Travel', npc)
+overlay('Journal')
+enter(nil) -- Two missing pops.
+assert(api.dialogue() == nil)
+enter(npc)
+overlay('Travel', npc)
+overlay()
+assert(api.dialogue() == npc)
+enter(nil, 'Inventory')
+enter(nil)
+assert(api.dialogue() == nil)
+
 enter(npc)
 mailbox = reply(210, 'error', '-')
 assert(api.request(service, 'restart') == 211)
@@ -208,5 +315,25 @@ tick()
 assert(#events == 5 and events[5].text == long)
 mailbox = reply(4294967295, 'error', '-')
 assert(api.request(service, 'overflow') == nil)
+
+-- A refused service leaves the mode unchanged. Then push and pop without
+-- an intervening API query, as when OMWSE receives the event first.
+enter(npc)
+tick()
+assert(api.dialogue() == npc)
+nonce, mailbox = '0123456789abcdef', ready
+local old = assert(api.request(service, 'pre-service'))
+mode, ui.modes[2] = 'Travel', 'Travel'
+script.eventHandlers.UiModeChanged({oldMode = 'Dialogue', newMode = mode, arg = npc})
+mode, ui.modes[2] = 'Dialogue', nil
+script.eventHandlers.UiModeChanged({oldMode = 'Travel', newMode = mode})
+assert(api.dialogue() == npc)
+mailbox = reply(old, 'ok', hex('cancelled'))
+tick()
+assert(#events == 5)
+local fresh = assert(api.request(service, 'resumed'))
+mailbox = reply(fresh, 'ok', hex('fresh'))
+tick()
+assert(#events == 6 and events[6].id == fresh and events[6].text == 'fresh')
 assert(reads == closes)
 print('OMWSE Lua interface and mailbox: OK')

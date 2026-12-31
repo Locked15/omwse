@@ -1,0 +1,28 @@
+name: MyGUI 3.4.3
+on:
+  pull_request:
+    branches: [develop]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  plugin:
+    name: MyGUI Windows x64
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+          vsversion: '2022'
+      - run: ./scripts/build_mygui.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: omwse-mygui-${{ github.sha }}
+          path: target/plugin/
+          if-no-files-found: error
+          retention-days: 7

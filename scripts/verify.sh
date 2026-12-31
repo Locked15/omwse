@@ -9,3 +9,8 @@ lua tests/lua_api.lua
 find openmw -type f -name '*.lua' -exec sh -ec 'for file do luac -p "$file"; done' sh {} +
 python3 -B scripts/test_check_openmw.py
 python3 -B scripts/check_docs.py
+rustfmt --edition 2024 --check native/bridge.rs
+rustc --edition 2024 --test -D warnings native/bridge.rs -o target/test-native-bridge
+target/test-native-bridge
+for file in tests/native/*.lua; do luac -p "$file"; done
+python3 -B scripts/test_native_trial.py

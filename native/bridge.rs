@@ -1,0 +1,417 @@
+//! Single-flight dialogue mailbox for a native UI. No dispatch or game state here.
+use std::{
+    ffi::c_char,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    ptr, slice, str,
+    sync::Mutex,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const MAX_REQUEST: usize = 1024 * 1024;
+const MAX_RESPONSE: u64 = 4300;
+const OPTIONS: &[&str] = &[
+    "topic",
+    "travel",
+    "barter",
+    "spells",
+    "training",
+    "repair",
+    "enchanting",
+    "persuasion",
+    "spellmaking",
+    "companion",
+];
+
+struct Pending {
+    id: u64,
+    dir: PathBuf,
+    selectable: usize,
+}
+
+struct Bridge {
+    last: u64,
+    pending: Option<Pending>,
+}
+
+static BRIDGE: Mutex<Bridge> = Mutex::new(Bridge {
+    last: 0,
+    pending: None,
+});
+
+fn append_hex(out: &mut String, value: &str) {
+    const HEX: &[u8] = b"0123456789abcdef";
+    for b in value.bytes() {
+        out.push(char::from(HEX[usize::from(b >> 4)]));
+        out.push(char::from(HEX[usize::from(b & 15)]));
+    }
+    out.push('\n');
+}
+
+// Scan only to the maximum accepted length, including the terminator.
+unsafe fn field(p: *const c_char, max: usize) -> Option<String> {
+    if p.is_null() {
+        return None;
+    }
+    // SAFETY: the C caller supplies a readable NUL-terminated string.
+    let len = (0..=max).find(|&n| unsafe { *p.add(n) == 0 })?;
+    let bytes = unsafe { slice::from_raw_parts(p.cast::<u8>(), len) };
+    let text = str::from_utf8(bytes).ok()?;
+    (!text.trim().is_empty() && !text.chars().any(char::is_control)).then(|| text.to_owned())
+}
+
+fn regular(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Reject reparse points, including directory junctions.
+        if meta.file_attributes() & 0x400 != 0 {
+            return false;
+        }
+    }
+    !meta.is_symlink()
+}
+
+fn directory(dir: &Path) -> bool {
+    fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && regular(&m))
+}
+
+fn publish(dir: &Path, id: u64, body: &[u8]) -> io::Result<()> {
+    let tmp = dir.join(format!("request-{id}.tmp"));
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&tmp)?;
+    let written = file.write_all(body).and_then(|_| file.flush());
+    drop(file);
+    let result = written.and_then(|_| fs::rename(&tmp, dir.join("request.txt")));
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+
+/// Publish a single request. A new request supersedes any previous ticket.
+///
+/// # Safety
+/// All strings must be readable through their terminating NUL. For a nonzero
+/// count, both arrays must be readable for that many string pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn omw_request(
+    kind: *const c_char,
+    npc: *const c_char,
+    query: *const c_char,
+    count: usize,
+    kinds: *const *const c_char,
+    labels: *const *const c_char,
+) -> u64 {
+    let Ok(mut state) = BRIDGE.lock() else {
+        return 0;
+    };
+    state.pending = None;
+    if count > 512
+        || (count != 0
+            && (kinds.is_null() || labels.is_null() || !kinds.is_aligned() || !labels.is_aligned()))
+    {
+        return 0;
+    }
+    // SAFETY: string and array lifetimes are bounded by this call.
+    let (Some(kind), Some(npc), Some(query)) =
+        (unsafe { (field(kind, 7), field(npc, 512), field(query, 4096)) })
+    else {
+        return 0;
+    };
+    if !matches!(kind.as_str(), "ask" | "click" | "preview") {
+        return 0;
+    }
+    let Ok(cwd) = std::env::current_dir() else {
+        return 0;
+    };
+    let dir = cwd.join("OMWSE");
+    if !directory(&dir) {
+        return 0;
+    }
+    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+        return 0;
+    };
+    let (Ok(tick), Some(next)) = (u64::try_from(now.as_nanos()), state.last.checked_add(1)) else {
+        return 0;
+    };
+    let id = tick.max(next);
+    let mut out = format!("{id}\n{kind}\n");
+    append_hex(&mut out, &npc);
+    append_hex(&mut out, &query);
+    out.push_str("\n\n");
+    for i in 0..count {
+        let (Some(option), Some(label)) =
+            (unsafe { (field(*kinds.add(i), 16), field(*labels.add(i), 2048)) })
+        else {
+            return 0;
+        };
+        if !OPTIONS.contains(&option.as_str()) {
+            return 0;
+        }
+        out.push_str(&option);
+        out.push(' ');
+        append_hex(&mut out, &label);
+        if out.len() > MAX_REQUEST {
+            return 0;
+        }
+    }
+    if publish(&dir, id, out.as_bytes()).is_err() {
+        return 0;
+    }
+    state.last = id;
+    state.pending = Some(Pending {
+        id,
+        dir,
+        selectable: if kind == "ask" { count } else { 0 },
+    });
+    id
+}
+
+fn decode(encoded: &str) -> Option<String> {
+    if encoded.len() > 4096
+        || !encoded.len().is_multiple_of(2)
+        || !encoded.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let bytes = (0..encoded.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&encoded[i..i + 2], 16).ok())
+        .collect::<Option<Vec<_>>>()?;
+    let text = String::from_utf8(bytes).ok()?;
+    (!text.contains('#') && !text.chars().any(char::is_control)).then_some(text)
+}
+
+// Only the three LF-terminated fields are accepted. Never parse optional
+// control messages, even after a valid index or an empty text field.
+fn parse(p: &Pending, body: &str) -> Result<Option<(i32, String)>, ()> {
+    let (id, rest) = body.split_once('\n').ok_or(())?;
+    if id.len() > 96
+        || !id.bytes().any(|b| b.is_ascii_digit())
+        || !id.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+    {
+        return Err(());
+    }
+    if id != p.id.to_string() {
+        return Ok(None);
+    }
+    let (number, line) = rest.split_once('\n').ok_or(())?;
+    let index = number.parse::<i32>().map_err(|_| ())?;
+    if index.to_string() != number || (index != -1 && (index < 0 || index as usize >= p.selectable))
+    {
+        return Err(());
+    }
+    let text = decode(line.strip_suffix('\n').ok_or(())?).ok_or(())?;
+    Ok(Some((index, text)))
+}
+
+fn read(p: &Pending) -> Result<Option<(i32, String)>, ()> {
+    if !directory(&p.dir) {
+        return Err(());
+    }
+    let path = p.dir.join("response.txt");
+    match fs::symlink_metadata(&path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Ok(m) if m.is_file() && regular(&m) && m.len() <= MAX_RESPONSE => (),
+        _ => return Err(()),
+    }
+    let mut data = String::new();
+    let n = File::open(path)
+        .map_err(|_| ())?
+        .take(MAX_RESPONSE + 1)
+        .read_to_string(&mut data)
+        .map_err(|_| ())?;
+    if n as u64 > MAX_RESPONSE {
+        return Err(());
+    }
+    parse(p, &data)
+}
+
+/// Return 1 once for a completed ticket, 0 while waiting, -1 on rejection.
+///
+/// # Safety
+/// The caller supplies distinct writable buffers for the integer and for
+/// `capacity` bytes of text, including room for the terminating NUL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn omw_poll(
+    ticket: u64,
+    index: *mut i32,
+    text: *mut c_char,
+    capacity: usize,
+) -> i32 {
+    let Ok(mut state) = BRIDGE.lock() else {
+        return -1;
+    };
+    let Some(p) = &state.pending else { return -1 };
+    if ticket != p.id {
+        return -1;
+    }
+    if index.is_null() || !index.is_aligned() || text.is_null() || capacity == 0 {
+        return -1;
+    }
+    let result = read(p);
+    if matches!(result, Ok(None)) {
+        return 0;
+    }
+    state.pending = None;
+    let Ok(Some((selected, value))) = result else {
+        return -1;
+    };
+    if value.len() >= capacity {
+        return -1;
+    }
+    // SAFETY: destination lengths are checked above. The source is owned here.
+    unsafe {
+        ptr::copy_nonoverlapping(value.as_ptr(), text.cast::<u8>(), value.len());
+        *text.add(value.len()) = 0;
+        *index = selected;
+    }
+    1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{ffi::CStr, process::Command};
+
+    #[test]
+    fn only_plain_three_field_responses() {
+        let mut p = Pending {
+            id: 42,
+            dir: PathBuf::new(),
+            selectable: 2,
+        };
+        assert_eq!(parse(&p, "40\n-1\n41\n"), Ok(None));
+        assert_eq!(parse(&p, "40-1\n-1\n41\n"), Ok(None));
+        assert!(parse(&p, "42\r\n-1\r\n41\r\n").is_err());
+        assert_eq!(parse(&p, "42\n1\n\n"), Ok(Some((1, String::new()))));
+        assert_eq!(parse(&p, "42\n-1\nd09f\n"), Ok(Some((-1, "П".to_owned()))));
+        for rest in [
+            "0\n41\ncontrol\n",
+            "0\n41\n\n",
+            "0\n41",
+            "0\r\n41\r\n",
+            "0\n00\n",
+            "0\n23\n",
+            "0\n0a\n",
+            "0\nc280\n",
+            "0\nff\n",
+            "0\na\n",
+            "0\nzz\n",
+            "-2\n41\n",
+            "2\n41\n",
+            "01\n41\n",
+            "+1\n41\n",
+            "-0\n41\n",
+            "0\n",
+        ] {
+            assert!(parse(&p, &format!("42\n{rest}")).is_err());
+        }
+        assert!(decode(&"61".repeat(2048)).is_some());
+        assert!(decode(&"61".repeat(2049)).is_none());
+        p.selectable = 0;
+        assert!(parse(&p, "42\n0\n41\n").is_err());
+    }
+
+    #[test]
+    fn c_fields_are_bounded_and_utf8() {
+        unsafe {
+            assert!(field(ptr::null(), 5).is_none());
+            assert!(field(c"abc".as_ptr(), 2).is_none());
+            assert_eq!(field(c"abc".as_ptr(), 3).as_deref(), Some("abc"));
+            assert!(field(c"\xff".as_ptr(), 4).is_none());
+            assert!(field(c"x\ny".as_ptr(), 5).is_none());
+            assert!(field(c" ".as_ptr(), 1).is_none());
+        }
+    }
+
+    fn send(kind: &CStr, option: &CStr) -> u64 {
+        unsafe {
+            omw_request(
+                kind.as_ptr(),
+                c"N".as_ptr(),
+                c"Q".as_ptr(),
+                1,
+                [option.as_ptr()].as_ptr(),
+                [c"A".as_ptr()].as_ptr(),
+            )
+        }
+    }
+
+    #[test]
+    fn abi_roundtrip() {
+        // Isolate cwd in a subprocess so parallel tests cannot see this mailbox.
+        if std::env::var_os("OMWSE_BRIDGE_FIXTURE").is_none() {
+            let tmp = std::env::temp_dir().join(format!("omwse-test-{}", std::process::id()));
+            fs::create_dir(&tmp).unwrap();
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::abi_roundtrip"])
+                .current_dir(&tmp)
+                .env("OMWSE_BRIDGE_FIXTURE", "1")
+                .status()
+                .unwrap();
+            fs::remove_dir_all(&tmp).unwrap();
+            assert!(status.success());
+            return;
+        }
+        let dir = Path::new("OMWSE");
+        assert!(!dir.exists());
+        let response = dir.join("response.txt");
+        assert_eq!(send(c"ask", c"topic"), 0);
+        fs::create_dir(dir).unwrap();
+        assert_eq!(send(c"rewrite", c"topic"), 0);
+        assert_eq!(send(c"ask", c"choice"), 0);
+        assert_eq!(send(c"ask", c"system.v1"), 0);
+        for count in [1, 513] {
+            assert_eq!(
+                unsafe {
+                    omw_request(
+                        c"ask".as_ptr(),
+                        c"N".as_ptr(),
+                        c"Q".as_ptr(),
+                        count,
+                        ptr::null(),
+                        ptr::null(),
+                    )
+                },
+                0
+            );
+        }
+        let old = send(c"preview", c"topic");
+        let current = send(c"ask", c"barter");
+        assert!(current > old && old > 0);
+        assert_eq!(
+            fs::read_to_string(dir.join("request.txt")).unwrap(),
+            format!("{current}\nask\n4e\n51\n\n\nbarter 41\n")
+        );
+        let mut index = -9;
+        let mut text = [-1i8; 4];
+        let mut poll = |id, cap| unsafe { omw_poll(id, &mut index, text.as_mut_ptr().cast(), cap) };
+        assert_eq!(poll(old, 4), -1);
+        assert_eq!(poll(current, 4), 0);
+        fs::write(&response, format!("{old}\n-1\n41\n")).unwrap();
+        assert_eq!(poll(current, 4), 0);
+        fs::write(&response, format!("{current}\n0\n414243\n")).unwrap();
+        assert_eq!(poll(current, 4), 1);
+        assert_eq!(poll(current, 4), -1);
+        let id = send(c"click", c"travel");
+        fs::write(&response, format!("{id}\n0\n41\n")).unwrap();
+        assert_eq!(poll(id, 4), -1);
+        let id = send(c"ask", c"topic");
+        fs::write(&response, format!("{id}\n0\n414243\n")).unwrap();
+        assert_eq!(poll(id, 3), -1);
+        let id = send(c"ask", c"topic");
+        fs::write(&response, vec![b'a'; 4301]).unwrap();
+        assert_eq!(poll(id, 4), -1);
+        assert_eq!(text, [65, 66, 67, 0]);
+        assert_eq!(index, 0);
+    }
+}
