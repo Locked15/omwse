@@ -14,3 +14,5 @@ rustc --edition 2024 --test -D warnings native/bridge.rs -o target/test-native-b
 target/test-native-bridge
 for file in tests/native/*.lua; do luac -p "$file"; done
 python3 -B scripts/test_native_trial.py
+cargo build --locked --bin omwse
+python3 -B scripts/test_launcher.py target/debug/omwse

@@ -9,6 +9,79 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+// Only the opt-in game launched by this host may claim its UI session.
+// A crash releases the OS lock without depending on MyGUI shutdown.
+static LEASE: Mutex<Option<(File, String)>> = Mutex::new(None);
+
+fn matches_session(dir: &Path, token: &str) -> bool {
+    if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    let mut marker = [0u8; 33];
+    File::open(dir.join("session.active"))
+        .and_then(|f| f.take(33).read(&mut marker))
+        .is_ok_and(|n| n == 32 && &marker[..32] == token.as_bytes())
+}
+
+fn claim(dir: &Path, token: &str) -> io::Result<File> {
+    if !matches_session(dir, token) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let file = File::create_new(dir.join(format!("{token}.game")))?;
+    file.try_lock().map_err(|_| io::ErrorKind::WouldBlock)?;
+    File::create_new(dir.join(format!("{token}.ready")))?;
+    Ok(file)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn omw_active() -> i32 {
+    let dir = Path::new("OMWSE");
+    let Ok(mut guard) = LEASE.lock() else {
+        return 0;
+    };
+    if let Some((_, token)) = guard.as_ref() {
+        return i32::from(matches_session(dir, token));
+    }
+    let Ok(token) = std::env::var("OMWSE_SESSION") else {
+        return 0;
+    };
+    let Ok(file) = claim(dir, &token) else {
+        return 0;
+    };
+    *guard = Some((file, token));
+    1
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn omw_release() {
+    if let Ok(mut lease) = LEASE.lock() {
+        lease.take();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn game_lock_ends_with_the_last_handle() {
+    let dir = std::env::temp_dir().join(format!("omwse-test-session-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let token = "0123456789abcdef0123456789abcdef";
+    assert!(claim(&dir, token).is_err());
+    fs::write(dir.join("session.active"), token).unwrap();
+    assert!(claim(&dir, "../escape").is_err());
+    assert!(claim(&dir, "ffffffffffffffffffffffffffffffff").is_err());
+    let owner = claim(&dir, token).unwrap();
+    assert!(claim(&dir, token).is_err());
+    let check = File::open(dir.join(format!("{token}.game"))).unwrap();
+    assert!(matches!(
+        check.try_lock_shared(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop(owner);
+    check.try_lock_shared().unwrap();
+    drop(check);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 const MAX_REQUEST: usize = 1024 * 1024;
 const MAX_RESPONSE: u64 = 4300;
 const OPTIONS: &[&str] = &[

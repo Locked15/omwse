@@ -15,6 +15,9 @@ $header = @(Get-ChildItem "$sdk/include" -Recurse -Filter MyGUI_PluginManager.h)
 $lib = @(Get-ChildItem "$sdk/lib" -Filter MyGUIEngine.lib)
 if ($header.Count -ne 1 -or $lib.Count -ne 1) { throw 'Expected the MyGUI 3.4.3 plugin SDK' }
 rustc --version
+cargo build --locked --release --bin omwse
+python -B scripts/test_launcher.py target/release/omwse.exe
+Copy-Item target/release/omwse.exe target/plugin/OMWSE.exe
 rustc --edition 2024 --test native/bridge.rs -o target/test_bridge.exe
 ./target/test_bridge.exe
 rustc --edition 2024 --crate-type staticlib -C panic=abort -O native/bridge.rs -o target/bridge.lib

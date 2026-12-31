@@ -17,6 +17,8 @@
 #include <string>
 #include <vector>
 
+extern "C" int32_t omw_active();
+extern "C" void omw_release();
 extern "C" uint64_t omw_request(const char*, const char*, const char*, size_t, const char* const*, const char* const*);
 extern "C" int32_t omw_poll(uint64_t, int32_t*, char*, size_t);
 
@@ -30,12 +32,10 @@ void trace(const std::string& msg) {
 }
 bool sessionActive() {
 #ifdef OMWSE_TEST
-    return std::ifstream("OMWSE/trial.txt").good();
+    if (!std::ifstream("OMWSE/trial.txt").good()) return false;
+    return !std::filesystem::exists("OMWSE/dialogue.enabled") || omw_active()==1;
 #else
-    std::ifstream input("OMWSE/session.active",std::ios::binary);
-    char marker[4]{};
-    input.read(marker,sizeof(marker));
-    return input.gcount()==3 && std::string(marker,3)=="v1\n";
+    return omw_active()==1;
 #endif
 }
 bool usable(Widget* w) {
@@ -364,6 +364,7 @@ void stop() {
     if (adapter) {
         adapter->shutdown();
         adapter.reset();
+        omw_release();
     }
 }
 }
