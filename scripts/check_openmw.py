@@ -1,8 +1,11 @@
 """Static OpenMW source contract. Never execute upstream scripts or build the engine."""
 import argparse
+import json
 from pathlib import Path
 import re
 import sys
+
+import dialogue_contract
 
 
 LUA = "files/data/scripts/omw/ui.lua"
@@ -146,17 +149,24 @@ def check(root):
         issue = ui_contract(code[LUA], code[PLAYER])
         if issue:
             errors.append(f"{LUA}: {issue}")
+    errors.extend(dialogue_contract.check(root, tokens))
     return errors
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path, help='root of an OpenMW source checkout')
-    errors = check(parser.parse_args().source)
+    root = parser.parse_args().source
+    errors = check(root)
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1
-    print("OpenMW Lua source contract passed")
+    try:
+        print("MyGUI source requirements:", json.dumps(dialogue_contract.gui_build_requirements(root)))
+    except (OSError, UnicodeError):
+        print("MyGUI source configuration unavailable", file=sys.stderr)
+        return 1
+    print("OpenMW Lua and native dialogue source checks passed. Runtime capabilities unverified.")
     return 0
 
 
