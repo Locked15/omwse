@@ -59,9 +59,15 @@ pub extern "C" fn omw_release() {
     }
 }
 
+// Do not fork another test between claiming and dropping the last handle.
+// On Unix the child can hold a copy of the lock until exec closes its FDs.
+#[cfg(test)]
+static TEST_PROCESS: Mutex<()> = Mutex::new(());
+
 #[cfg(test)]
 #[test]
 fn game_lock_ends_with_the_last_handle() {
+    let _isolation = TEST_PROCESS.lock().unwrap();
     let dir = std::env::temp_dir().join(format!("omwse-test-session-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let token = "0123456789abcdef0123456789abcdef";
@@ -425,6 +431,7 @@ mod tests {
         if std::env::var_os("OMWSE_BRIDGE_FIXTURE").is_none() {
             let tmp = std::env::temp_dir().join(format!("omwse-test-{}", std::process::id()));
             fs::create_dir(&tmp).unwrap();
+            let _isolation = TEST_PROCESS.lock().unwrap();
             let status = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "tests::abi_roundtrip"])
                 .current_dir(&tmp)
