@@ -9,7 +9,7 @@ curl.exe -fsSL --retry 3 --proto '=https' -o target/sdk.7z $url
 if ((Get-FileHash target/sdk.7z -Algorithm SHA512).Hash -ne $expected) {
     throw 'OpenMW SDK checksum mismatch'
 }
-7z x -y -bso0 -otarget/sdk target/sdk.7z 'installed/x64-windows/include/*' 'installed/x64-windows/lib/*' 'installed/x64-windows/bin/MyGUIEngine.dll'
+7z x -y -bso0 -otarget/sdk target/sdk.7z
 $sdk = "$PWD/target/sdk/installed/x64-windows"
 $header = @(Get-ChildItem "$sdk/include" -Recurse -Filter MyGUI_PluginManager.h)
 $lib = @(Get-ChildItem "$sdk/lib" -Filter MyGUIEngine.lib)
@@ -23,7 +23,12 @@ foreach ($build in @('OMWSE', 'OMWSETrial')) {
     if ($build -eq 'OMWSETrial') { $defines += '/DOMWSE_TEST' }
     cl.exe /nologo /std:c++20 /EHsc /O2 /MD /LD /utf-8 /DNDEBUG /DNOMINMAX /DMYGUI_BUILD_DLL @defines "/I$($header[0].DirectoryName)" "/I$sdk/include" native/plugin.cpp /Fotarget/plugin.obj /link "/OUT:target/plugin/$build.dll" "/IMPLIB:target/$build.lib" $lib[0].FullName target/bridge.lib advapi32.lib bcrypt.lib ntdll.lib userenv.lib ws2_32.lib kernel32.lib synchronization.lib
 }
-$hash = (Get-FileHash "$sdk/bin/MyGUIEngine.dll" -Algorithm SHA256).Hash
+$engine = @(Get-ChildItem "$sdk/bin" -Recurse -Filter 'MyGUIEngine*.dll')
+$engine | ForEach-Object { Write-Host $_.FullName }
+if ($engine.Count -ne 1) { throw 'Expected a unique shared MyGUI engine' }
+$hash = (Get-FileHash $engine[0].FullName -Algorithm SHA256).Hash
+dumpbin /dependents target/plugin/OMWSETrial.dll
+dumpbin /exports target/plugin/OMWSETrial.dll
 "revision=$env:GITHUB_SHA", "MyGUIEngine.dll=$hash", "sdk=$url" | Set-Content target/plugin/versions.txt -Encoding ascii
 Copy-Item LICENSE target/plugin/
 Get-ChildItem target/plugin -File | Get-FileHash -Algorithm SHA256 | ForEach-Object {
