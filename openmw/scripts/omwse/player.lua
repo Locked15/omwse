@@ -8,7 +8,7 @@ local vfs = require('openmw.vfs')
 
 local MAX_ID = 4294967295
 local TIMEOUT, POLL = 31, 0.05
-local actor, cell, pending
+local actor, cell, pending, stack, awaiting
 local encode, decode = {}, {}
 for n = 0, 255 do
     local char, hex = string.char(n), string.format('%02x', n)
@@ -60,30 +60,72 @@ local function readReply()
 end
 
 local function clear()
-    actor, cell, pending = nil, nil, nil
+    actor, cell, pending, stack, awaiting = nil, nil, nil, nil, nil
 end
 
 local function present()
-    return I.UI.getMode() == 'Dialogue' and actor:isValid() and actor ~= self.object
+    return actor and actor:isValid() and actor ~= self.object
         and types.NPC.objectIsInstance(actor) and actor.enabled
         and not types.Actor.isDead(actor) and not types.Actor.isDead(self.object)
         and cell ~= nil and actor.cell == cell and self.cell == cell
 end
 
-local function dialogue()
-    if actor then
-        local ok, active = pcall(present)
-        if not ok or not active then clear() end
+local services = {Travel = true, Barter = true}
+
+-- UI.modes is a live view. Compare it to our own snapshot, including every
+-- mode below Dialogue. Only accept one observed push or pop per event.
+local function sync(data)
+    local modes = I.UI.modes
+    local n = #modes
+    local top = modes[n]
+    if not top or top ~= I.UI.getMode() or (data and top ~= data.newMode) then return false end
+    if data and top == 'Dialogue' and data.arg then
+        actor, cell, stack, awaiting = data.arg, self.cell, {}, nil
+        for i = 1, n do
+            if type(modes[i]) ~= 'string' or (i < n and modes[i] == 'Dialogue') then return false end
+            stack[i] = modes[i]
+        end
+        return present()
     end
-    return actor
+    if not present() or (awaiting and top ~= awaiting) then return false end
+    local previous = #stack
+    local old = stack[previous]
+    for i = 1, math.min(n, previous) do
+        if modes[i] ~= stack[i] then return false end
+    end
+    if n == previous then return not data and not awaiting end
+    local push = n == previous + 1 and
+        ((old == 'Dialogue' and services[top]) or (top == 'Journal' and (old == 'Dialogue' or services[old])))
+    local pop = n == previous - 1 and (services[old] or old == 'Journal')
+    if not push and not pop then return false end
+
+    -- Other scripts may query us after the stack changes but before the
+    -- queued UiModeChanged event supplies the target. Never expose it yet.
+    if not data then
+        pending, awaiting = nil, top
+        return true
+    end
+    if data.oldMode ~= old then return false end
+    if push and services[top] then
+        if data.arg ~= actor then return false end
+    elseif data.arg ~= nil then return false end
+    if push then stack[n] = top else stack[previous] = nil end
+    awaiting = nil
+    return true
+end
+
+local function dialogue()
+    if not actor then return nil end
+    local ok, valid = pcall(sync)
+    if not ok or not valid then clear()
+    elseif not awaiting and stack[#stack] == 'Dialogue' then return actor end
+    return nil
 end
 
 local function onMode(data)
-    clear()
-    if data.newMode == 'Dialogue' and data.arg then
-        actor, cell = data.arg, self.cell
-        dialogue()
-    end
+    pending = nil
+    local ok, valid = pcall(sync, data)
+    if not ok or not valid then clear() end
 end
 
 local function request(service, text)
@@ -123,7 +165,7 @@ local function finish(text)
 end
 
 local function onFrame()
-    if not pending or not dialogue() then return end
+    if not dialogue() or not pending then return end
     local now = core.getRealTime()
     if now >= pending.expires then return finish(nil) end
     if now < pending.poll then return end
