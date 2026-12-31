@@ -125,6 +125,7 @@ class Extension final {
     void clear() {
         live={};
         submitted.clear();
+        cancelQueued();
         answerVisible=false;
         ticket=0;
         hover.clear();
@@ -134,7 +135,12 @@ class Extension final {
     }
     bool enabled=true,previewEnabled=true,draftsEnabled=true;
     std::string settings;
-    Clock::time_point nextSettings{};
+    Clock::time_point nextSettings{}, firstInput{};
+    std::string queuedKind,queuedText;
+    void cancelQueued() {
+        queuedKind.clear();
+        queuedText.clear();
+    }
     void deactivate(bool permanent=true) {
         disabled=permanent;
         clear();
@@ -262,6 +268,13 @@ class Extension final {
     }
     void request(const std::string& operation,const std::string& input) {
         if (live.items.empty() || input.empty()) return;
+        // The player script reports the current participant on the next MENU
+        // update. Capture fast input, but start no job on a previous profile.
+        if (Clock::now()<firstInput) {
+            queuedKind=operation;
+            queuedText=input;
+            return;
+        }
         std::vector<const char*> kinds,labels;
         for (const auto& item:live.items) {
             kinds.push_back(item.kind.c_str());
@@ -283,6 +296,7 @@ class Extension final {
     void edited(EditBox* field) {
         if (field==live.field) {
             draft.clear();
+            cancelQueued();
             if (kind!="ask") ticket=0;
             prepared.clear();
         }
@@ -317,7 +331,7 @@ class Extension final {
             }
     }
     void click(Widget* sender) {
-        if (disabled || !enabled || !draftsEnabled || (ticket && kind=="ask") || snapshot()!=live) return;
+        if (disabled || !enabled || !draftsEnabled || queuedKind=="ask" || (ticket && kind=="ask") || snapshot()!=live) return;
         for (const auto& item:live.items) {
             if (item.capture!=sender || !usable(sender)) continue;
             if (hover==item.label && !prepared.empty()) {
@@ -411,6 +425,7 @@ class Extension final {
                 live=std::move(v);
                 if (live.field) {
                     if (refresh) {
+                        cancelQueued();
                         // A redraw invalidates the action ticket, never the player's text.
                         // Do not retry a command against the new list automatically.
                         ticket=0;
@@ -420,11 +435,21 @@ class Extension final {
                         hovered=false;
                         if (!answerVisible) live.hint->setOnlyText("");
                     } else {
+                        firstInput=Clock::now()+220ms;
                         live.field->setOnlyText("");
                         live.hint->setOnlyText("");
                     }
                     trace("dialogue options="+std::to_string(live.items.size()));
                 }
+            }
+            if (live.field && !queuedKind.empty() && Clock::now()>=firstInput) {
+                auto operation=queuedKind;
+                auto input=queuedText;
+                cancelQueued();
+                if (operation=="ask" && live.field->getOnlyText().asUTF8()==input)
+                    submit(live.field);
+                else if (operation=="click" && draftsEnabled)
+                    request(operation,input);
             }
 #ifdef OMWSE_TEST
             trial();
