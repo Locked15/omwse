@@ -1,3 +1,5 @@
+mod extension;
+mod launcher;
 mod protocol;
 mod tail;
 
@@ -183,6 +185,15 @@ fn serve(
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.first().is_none_or(|cmd| cmd != "serve") {
+        return match launcher::run(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("OMWSE: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let [cmd, log, mailbox, service, separator, plugin, rest @ ..] = args.as_slice() else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);

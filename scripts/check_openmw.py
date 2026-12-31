@@ -15,6 +15,15 @@ PLAYER = BINDINGS + "playerscripts.hpp"
 # Require actual registrations and dispatch sites, not just LuaDoc declarations.
 # Whitespace between tokens is ignored. Keep both supported upstream signatures.
 CHECKS = {
+    "apps/launcher/maindialog.cpp": {
+        "save before detached Play": (r'voidLauncher::MainDialog::play\(\)\{if\(!writeSettings\(\)\)'
+                                      r'(?:(?!voidLauncher::).)*?mGameInvoker->startProcess\('
+                                      r'QLatin1String\("openmw"\),true\)'),
+    },
+    "components/process/processinvoker.cpp": {
+        "sibling executable": r'QDirdir\(QCoreApplication::applicationDirPath\(\)\);path=dir.absoluteFilePath\(path\);',
+        "detached launch": r'if\(detached\)\{if\(!mProcess->startDetached\(path,arguments\)\)',
+    },
     "files/data/builtin.omwscripts": {
         "PLAYER UI script": r"(?m)^PLAYER:scripts/omw/ui\.lua$",
     },
