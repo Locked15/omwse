@@ -155,7 +155,7 @@
                 live.field->setOnlyText(followup);
                 live.field->eventEditTextChange(live.field);
 #ifdef _WIN32
-                blocked.reset(_fsopen("OMWSE/response.txt","rb",_SH_DENYRW));
+                blocked.reset(_fsopen("OMWSE/response.txt","ab",_SH_DENYRW));
                 if (!blocked) return move(-1,"lock_failed");
 #endif
                 move(11,"second");

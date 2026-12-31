@@ -29,6 +29,7 @@
 extern "C" int32_t omw_active();
 extern "C" int32_t omw_options(const char*, size_t);
 extern "C" void omw_release();
+extern "C" void omw_cancel(uint64_t);
 extern "C" uint64_t omw_request(const char*, const char*, const char*, size_t, const char* const*, const char* const*);
 extern "C" int32_t omw_poll(uint64_t, int32_t*, char*, size_t);
 
@@ -117,6 +118,10 @@ struct View {
 class Extension final {
     View live;
     uint64_t ticket=0;
+    void cancelTicket() {
+        if (ticket) omw_cancel(ticket);
+        ticket=0;
+    }
     Clock::time_point sent, hoverSince, nextPoll, checkSession{};
     std::string kind, hover, prepared, draft, submitted;
     bool answerVisible=false;
@@ -127,7 +132,7 @@ class Extension final {
         submitted.clear();
         cancelQueued();
         answerVisible=false;
-        ticket=0;
+        cancelTicket();
         hover.clear();
         prepared.clear();
         draft.clear();
@@ -190,7 +195,7 @@ class Extension final {
         previewEnabled=value[1]=='1';
         draftsEnabled=value[2]=='1';
         settings=value;
-        ticket=0;
+        cancelTicket();
         hover.clear();
         prepared.clear();
         hovered=false;
@@ -297,7 +302,7 @@ class Extension final {
         if (field==live.field) {
             draft.clear();
             cancelQueued();
-            if (kind!="ask") ticket=0;
+            if (kind!="ask") cancelTicket();
             prepared.clear();
         }
     }
@@ -351,7 +356,7 @@ class Extension final {
             prepared.clear();
             hovered=false;
             hoverSince=Clock::now();
-            if (kind=="preview") ticket=0;
+            if (kind=="preview") cancelTicket();
         }
         if (!hover.empty() && !hovered && !ticket && Clock::now()-hoverSince>=550ms) {
             hovered=true;
@@ -365,7 +370,7 @@ class Extension final {
         int32_t index=-1;
         auto status=omw_poll(ticket,&index,text.data(),text.size());
         if (!status && Clock::now()-sent<6s) return;
-        ticket=0;
+        cancelTicket();
         if (status!=1) {
             trace("no_reply "+kind);
             if (kind=="ask") restoreQuestion();
@@ -428,7 +433,7 @@ class Extension final {
                         cancelQueued();
                         // A redraw invalidates the action ticket, never the player's text.
                         // Do not retry a command against the new list automatically.
-                        ticket=0;
+                        cancelTicket();
                         restoreQuestion();
                         hover.clear();
                         prepared.clear();
