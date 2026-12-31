@@ -28,6 +28,16 @@ using namespace std::chrono_literals;
 void trace(const std::string& msg) {
     std::ofstream("OMWSE/plugin.log", std::ios::app) << msg << '\n';
 }
+bool sessionActive() {
+#ifdef OMWSE_TEST
+    return std::ifstream("OMWSE/trial.txt").good();
+#else
+    std::ifstream input("OMWSE/session.active",std::ios::binary);
+    char marker[4]{};
+    input.read(marker,sizeof(marker));
+    return input.gcount()==3 && std::string(marker,3)=="v1\n";
+#endif
+}
 bool usable(Widget* w) {
     return w && w->getInheritedVisible() && w->getInheritedEnabled();
 }
@@ -94,7 +104,7 @@ struct View {
 class Extension final {
     View live;
     uint64_t ticket=0;
-    Clock::time_point sent, hoverSince, nextPoll;
+    Clock::time_point sent, hoverSince, nextPoll, checkSession{};
     std::string kind, hover, prepared, draft;
     bool hovered=false,disabled=false;
     void clear() {
@@ -104,6 +114,35 @@ class Extension final {
         prepared.clear();
         draft.clear();
         hovered=false;
+    }
+    void deactivate() {
+        disabled=true;
+        clear();
+        // Reacquire widgets, including hidden windows. The old list may be gone.
+        auto roots=Gui::getInstance().getEnumerator();
+        while (roots.next()) {
+            auto* window=roots.current()->castType<Window>(false);
+            auto* list=child(window,"TopicsList");
+            if (!list) continue;
+            if (auto* view=listView(list)) {
+                for (size_t i=0;i<view->getChildCount();++i)
+                    if (auto* cover=view->getChildAt(i)->findWidget("OMWSE_Draft"))
+                        cover->setVisible(false);
+            }
+            auto* bye=child(window,"ByeButton");
+            auto* parent=bye ? bye->getParent() : nullptr;
+            auto* field=parent ? parent->findWidget("OMWSE_Input") : nullptr;
+            if (!field) continue;
+            field->setVisible(false);
+            if (auto* hint=parent->findWidget("OMWSE_Hint")) hint->setVisible(false);
+            auto* history=child(window,"History",3);
+            auto* area=history ? history->getParent() : nullptr;
+            auto* scroll=child(window,"VScroll");
+            if (area && scroll) {
+                area->setSize(area->getWidth(),area->getHeight()+76);
+                scroll->setSize(scroll->getWidth(),scroll->getHeight()+76);
+            }
+        }
     }
     bool attach(View& v) {
         auto* window=v.window;
@@ -188,7 +227,7 @@ class Extension final {
         }
     }
     void submit(EditBox* field) {
-        if (!live.field || field!=live.field || (ticket && kind=="ask") || snapshot()!=live) return;
+        if (disabled || !live.field || field!=live.field || (ticket && kind=="ask") || snapshot()!=live) return;
         std::string query=field->getOnlyText().asUTF8();
         if (query.empty()) return;
         prepared.clear();
@@ -213,7 +252,7 @@ class Extension final {
             }
     }
     void click(Widget* sender) {
-        if ((ticket && kind=="ask") || snapshot()!=live) return;
+        if (disabled || (ticket && kind=="ask") || snapshot()!=live) return;
         for (const auto& item:live.items) {
             if (item.capture!=sender || !usable(sender)) continue;
             if (hover==item.label && !prepared.empty()) {
@@ -256,7 +295,7 @@ class Extension final {
             insert(text.data());
         } else if (kind=="ask") {
             live.hint->setOnlyText(text.data());
-            if (index<0 || size_t(index)>=live.items.size()) return;
+            if (index<0 || size_t(index)>=live.items.size() || !sessionActive()) return;
             auto selected=live.items[index];
             if (std::count_if(live.items.begin(),live.items.end(),[&](const Item& i){
                 return i.label==selected.label;})!=1 || !usable(selected.button)) return;
@@ -272,6 +311,13 @@ class Extension final {
     void frame(float) {
         if (disabled) return;
         try {
+            if (Clock::now()>=checkSession) {
+                checkSession=Clock::now()+500ms;
+                if (!sessionActive()) {
+                    trace("client_detached");
+                    return deactivate();
+                }
+            }
             auto v=snapshot();
             if (v!=live) {
                 clear();
@@ -289,9 +335,8 @@ class Extension final {
 #endif
             if (live.field) poll();
         } catch (...) {
-            clear();
-            disabled=true;
             trace("adapter_error");
+            try { deactivate(); } catch (...) { disabled=true; }
         }
     }
 public:
@@ -311,8 +356,7 @@ std::unique_ptr<Extension> adapter;
 // Called directly by Gui during its normal lifetime, never by the DLL loader.
 namespace omwse {
 void start() {
-    std::error_code ec;
-    if (adapter || !std::filesystem::is_directory("OMWSE",ec)) return;
+    if (adapter || !sessionActive()) return;
     adapter=std::make_unique<Extension>();
     adapter->initialize();
 }
