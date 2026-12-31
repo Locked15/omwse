@@ -65,7 +65,7 @@ def verify(engine, plugin, poor=False):
         require(math.dist(position(events[3]), position(event)) <= 1.01, "moved before confirmation")
     lines = plugin.splitlines()
     require(any(re.fullmatch(r"dialogue options=[1-9]\d*", line) for line in lines), "missing live list")
-    actions = [line for line in lines if not re.fullmatch(r"dialogue options=\d+", line)]
+    actions = [line for line in lines if not re.fullmatch(r"dialogue options=\d+|options applied 111", line)]
     expected = [
         "initialized", "trial armed", "field_attached", "sent preview", "reply preview",
         "trial hover_verified", "draft_inserted", "trial edited",

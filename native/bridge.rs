@@ -1,4 +1,4 @@
-//! Single-flight dialogue mailbox for a native UI. No dispatch or game state here.
+//! Transaction-scoped dialogue transport. Only the current UI ticket can complete.
 use std::{
     ffi::c_char,
     fs::{self, File, OpenOptions},
@@ -48,6 +48,13 @@ pub extern "C" fn omw_active() -> i32 {
     let Ok(file) = claim(dir, &token) else {
         return 0;
     };
+    let Ok(mut state) = BRIDGE.lock() else {
+        return 0;
+    };
+    let Ok(root) = transaction_root(dir, &token) else {
+        return 0;
+    };
+    state.root = root;
     *guard = Some((file, token));
     1
 }
@@ -55,6 +62,12 @@ pub extern "C" fn omw_active() -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn omw_release() {
     if let Ok(mut lease) = LEASE.lock() {
+        if let Ok(mut state) = BRIDGE.lock() {
+            state.pending = None;
+            if let Some(root) = state.root.take() {
+                let _ = fs::remove_dir(root);
+            }
+        }
         lease.take();
     }
 }
@@ -103,21 +116,79 @@ const OPTIONS: &[&str] = &[
     "companion",
 ];
 
+fn transaction_root(dir: &Path, token: &str) -> io::Result<Option<PathBuf>> {
+    let feature = dir.join("features.v2");
+    match fs::symlink_metadata(&feature) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Ok(m)
+            if regular(&m)
+                && m.is_file()
+                && m.len() == b"transactions-v2\n".len() as u64
+                && fs::read(feature)? == b"transactions-v2\n" =>
+        {
+            ()
+        }
+        _ => return Err(io::ErrorKind::InvalidData.into()),
+    }
+    if !matches_session(dir, token) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let root = fs::canonicalize(dir)?.join(format!("transactions-{token}"));
+    fs::create_dir(&root)?;
+    Ok(Some(root))
+}
+
 struct Pending {
+    isolated: bool,
     id: u64,
     dir: PathBuf,
     selectable: usize,
 }
 
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if !self.isolated || !directory(&self.dir) || !self.dir.parent().is_some_and(directory) {
+            return;
+        }
+        for name in ["request.txt", "response.txt"] {
+            let _ = fs::remove_file(self.dir.join(name));
+        }
+        let _ = fs::remove_dir(&self.dir);
+    }
+}
+
 struct Bridge {
+    root: Option<PathBuf>,
     last: u64,
     pending: Option<Pending>,
 }
 
 static BRIDGE: Mutex<Bridge> = Mutex::new(Bridge {
+    root: None,
     last: 0,
     pending: None,
 });
+
+// Opaque per-request options from an explicitly registered Lua menu. Never a command.
+static OPTIONS_HEX: Mutex<String> = Mutex::new(String::new());
+
+/// # Safety
+/// Caller supplies a readable byte slice of the supplied length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn omw_options(data: *const u8, len: usize) -> i32 {
+    if data.is_null() || len > 8192 || !len.is_multiple_of(2) {
+        return 0;
+    }
+    let bytes = unsafe { slice::from_raw_parts(data, len) };
+    if !bytes.iter().all(u8::is_ascii_hexdigit) {
+        return 0;
+    }
+    let Ok(mut value) = OPTIONS_HEX.lock() else {
+        return 0;
+    };
+    *value = String::from_utf8_lossy(bytes).into_owned();
+    1
+}
 
 fn append_hex(out: &mut String, value: &str) {
     const HEX: &[u8] = b"0123456789abcdef";
@@ -154,6 +225,41 @@ fn regular(meta: &fs::Metadata) -> bool {
 
 fn directory(dir: &Path) -> bool {
     fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && regular(&m))
+}
+
+fn publish_isolated(root: &Path, id: u64, body: &[u8]) -> io::Result<PathBuf> {
+    if !directory(root) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let dir = root.join(id.to_string());
+    let stage = root.join(format!(".{id}.part"));
+    if dir.try_exists()? {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    fs::create_dir(&stage)?;
+    let input = stage.join("request.txt");
+    let result = (|| {
+        let mut file = File::create_new(&input)?;
+        file.write_all(body)?;
+        file.flush()?;
+        drop(file);
+        fs::rename(&stage, &dir)
+    })();
+    if let Err(e) = result {
+        let _ = fs::remove_file(&input);
+        let _ = fs::remove_dir(stage);
+        return Err(e);
+    }
+    Ok(dir)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn omw_cancel(id: u64) {
+    if let Ok(mut state) = BRIDGE.lock()
+        && state.pending.as_ref().is_some_and(|p| p.id == id)
+    {
+        state.pending = None;
+    }
 }
 
 fn publish(dir: &Path, id: u64, body: &[u8]) -> io::Result<()> {
@@ -242,11 +348,33 @@ pub unsafe extern "C" fn omw_request(
             return 0;
         }
     }
-    if publish(&dir, id, out.as_bytes()).is_err() {
+    let Ok(options) = OPTIONS_HEX.lock() else {
+        return 0;
+    };
+    if !options.is_empty() {
+        out.push_str("options.v1 ");
+        out.push_str(&options);
+        out.push('\n');
+    }
+    drop(options);
+    if out.len() > MAX_REQUEST {
         return 0;
     }
+    let isolated = state.root.is_some();
+    let dir = if let Some(root) = state.root.as_ref() {
+        let Ok(path) = publish_isolated(root, id, out.as_bytes()) else {
+            return 0;
+        };
+        path
+    } else {
+        if publish(&dir, id, out.as_bytes()).is_err() {
+            return 0;
+        }
+        dir
+    };
     state.last = id;
     state.pending = Some(Pending {
+        isolated,
         id,
         dir,
         selectable: if kind == "ask" { count } else { 0 },
@@ -292,26 +420,32 @@ fn parse(p: &Pending, body: &str) -> Result<Option<(i32, String)>, ()> {
     Ok(Some((index, text)))
 }
 
+fn busy(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::NotFound
+            | io::ErrorKind::WouldBlock
+            | io::ErrorKind::Interrupted
+            | io::ErrorKind::PermissionDenied
+    ) || (cfg!(windows) && matches!(err.raw_os_error(), Some(32 | 33)))
+}
+
 fn read(p: &Pending) -> Result<Option<(i32, String)>, ()> {
-    if !directory(&p.dir) {
+    if !directory(&p.dir) || (p.isolated && !p.dir.parent().is_some_and(directory)) {
         return Err(());
     }
     let path = p.dir.join("response.txt");
     match fs::symlink_metadata(&path) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) if busy(&err) => return Ok(None),
         Ok(m) if m.is_file() && regular(&m) && m.len() <= MAX_RESPONSE => (),
         _ => return Err(()),
     }
     let mut data = String::new();
-    let n = File::open(path)
-        .map_err(|_| ())?
-        .take(MAX_RESPONSE + 1)
-        .read_to_string(&mut data)
-        .map_err(|_| ())?;
-    if n as u64 > MAX_RESPONSE {
-        return Err(());
+    match File::open(path).and_then(|f| f.take(MAX_RESPONSE + 1).read_to_string(&mut data)) {
+        Err(err) if busy(&err) => Ok(None),
+        Ok(n) if n as u64 <= MAX_RESPONSE => parse(p, &data),
+        _ => Err(()),
     }
-    parse(p, &data)
 }
 
 /// Return 1 once for a completed ticket, 0 while waiting, -1 on rejection.
@@ -364,6 +498,7 @@ mod tests {
     #[test]
     fn only_plain_three_field_responses() {
         let mut p = Pending {
+            isolated: false,
             id: 42,
             dir: PathBuf::new(),
             selectable: 2,
@@ -493,5 +628,36 @@ mod tests {
         assert_eq!(poll(id, 4), -1);
         assert_eq!(text, [65, 66, 67, 0]);
         assert_eq!(index, 0);
+        let token = "0123456789abcdef0123456789abcdef";
+        assert!(transaction_root(dir, token).unwrap().is_none());
+        fs::write(dir.join("features.v2"), "transactions-v2\n").unwrap();
+        fs::write(dir.join("session.active"), token).unwrap();
+        assert!(transaction_root(dir, "ffffffffffffffffffffffffffffffff").is_err());
+        let root = transaction_root(dir, token).unwrap().unwrap();
+        assert!(transaction_root(dir, token).is_err());
+        BRIDGE.lock().unwrap().root = Some(root.clone());
+        let old = send(c"preview", c"topic");
+        let retired = root.join(old.to_string());
+        assert!(retired.join("request.txt").exists());
+        let current = send(c"ask", c"travel");
+        let active = root.join(current.to_string());
+        assert!(!retired.exists());
+        assert!(publish_isolated(&root, current, b"replace").is_err());
+        // A delayed writer in the previous slot cannot affect the live slot.
+        fs::create_dir(&retired).unwrap();
+        fs::write(retired.join("response.txt"), format!("{old}\n0\n42\n")).unwrap();
+        omw_cancel(old);
+        let mut poll = |id| unsafe { omw_poll(id, &mut index, text.as_mut_ptr().cast(), 4) };
+        assert_eq!(poll(old), -1);
+        assert_eq!(poll(current), 0);
+        fs::write(active.join("response.txt"), format!("{current}\n0\n43\n")).unwrap();
+        assert_eq!(poll(current), 1);
+        assert_eq!(poll(current), -1);
+        assert!(!active.exists());
+        let next = send(c"click", c"travel");
+        omw_cancel(next);
+        assert_eq!(poll(next), -1);
+        assert!(!root.join(next.to_string()).exists());
+        assert_eq!(text[0], 67);
     }
 }
