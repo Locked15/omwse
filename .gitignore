@@ -1,0 +1,4 @@
+/target/
+/.local/
+/docs/plans/
+.DS_Store
