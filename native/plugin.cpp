@@ -1,5 +1,10 @@
 // Public MyGUI 3.4.3 widget adapter. The Rust library owns the mailbox.
 #include <MyGUI_Button.h>
+#ifdef OMWSE_TEST
+#include <MyGUI_ListBox.h>
+#include <MyGUI_TabControl.h>
+#include <MyGUI_TabItem.h>
+#endif
 #include <MyGUI_EditBox.h>
 #include <MyGUI_Gui.h>
 #include <MyGUI_InputManager.h>
@@ -201,7 +206,7 @@ class Extension final {
             area->setSize(area->getWidth(),area->getHeight()-chatHeight);
             scroll->setSize(scroll->getWidth(),scroll->getHeight()-chatHeight);
             auto align=Align::HStretch|Align::Bottom;
-            auto* hint=parent->createWidget<EditBox>("MW_TextEditClient",15,area->getTop()+area->getHeight()+1,
+            auto* hint=parent->createWidget<EditBox>("MW_TextBoxEditWithBorder",15,area->getTop()+area->getHeight()+1,
                 area->getWidth(),chatHeight-33,align,"OMWSE_Hint");
             hint->setEditReadOnly(true);
             hint->setEditMultiLine(true);
