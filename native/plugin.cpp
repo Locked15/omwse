@@ -458,6 +458,12 @@ class Extension final {
             }
             if (!enabled) return;
             auto v=snapshot();
+            // The first player widget arrives one frame after the dialogue.
+            // A queued keystroke has not created a transaction yet. Keep it
+            // only when the endpoint is the sole addition to this exact view.
+            if (!ticket && !live.endpoint && v.endpoint && v.sameConversation(live)
+                && v.items==live.items)
+                live.endpoint=v.endpoint;
             if (v!=live) {
                 const bool refresh=v.sameConversation(live);
                 if (!refresh) clear();

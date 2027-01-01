@@ -3,6 +3,7 @@
     bool poor=false;
     Clock::time_point changed=Clock::now();
     std::string price,question,carrier,followup,previous;
+    std::vector<std::string> steps;
 #ifdef _WIN32
     std::unique_ptr<std::FILE,decltype(&std::fclose)> blocked{nullptr,&std::fclose};
 #endif
@@ -34,7 +35,12 @@
             poor=std::filesystem::is_regular_file("OMWSE/poor.flag");
             if (followup=="@settings") return move(20,"settings");
             if (followup=="@persuade") return move(30,"persuade");
-            if (followup=="@ask") return move(50,"ask");
+            if (followup=="@ask") {
+                std::string line;
+                while (steps.size()<7 && std::getline(config,line) && !line.empty())
+                    steps.push_back(line);
+                return move(50,"ask");
+            }
             if (followup=="@draft") return move(40,"draft");
             move(1,"armed");
         } else if (stage==20) {
@@ -91,7 +97,11 @@
                 move(51,"ask_submit");
                 live.field->eventEditSelectAccept(live.field);
             } else if (stage==51 && answerVisible) {
-                move(52,"answer_visible");
+                if (!steps.empty()) {
+                    question=steps.front();
+                    steps.erase(steps.begin());
+                    move(50,"answer_visible");
+                } else move(52,"answer_visible");
             } else if (stage==52) {
                 auto* bye=child(live.window,"ByeButton");
                 if (!usable(bye)) return;
