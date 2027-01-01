@@ -282,6 +282,7 @@ class Extension final {
         enabled=value[0]=='1';
         previewEnabled=value[1]=='1';
         draftsEnabled=value[2]=='1';
+        resetField();
         settings=value;
         cancelTicket();
         hover.clear();
@@ -590,6 +591,10 @@ class Extension final {
                 }
             }
             if (!live.field) {
+                if ((offer.ticket || fieldRequest.ticket) && dialogueObstructed(nullptr)) {
+                    offer={};
+                    resetField();
+                }
                 editorFocus();
                 exchange();
             } else if (openOfferedService()) return;

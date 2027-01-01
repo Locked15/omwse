@@ -32,12 +32,22 @@
         }
         return name;
     }
+    // A disabled, ambiguous or incomplete first dialogue also consumes the offer.
+    bool dialogueObstructed(Window* allowed) {
+        if (InputManager::getInstance().isModalAny()) return true;
+        auto roots=Gui::getInstance().getEnumerator();
+        while (roots.next()) {
+            auto* w=roots.current()->castType<Window>(false);
+            if (w && w!=allowed && w->getInheritedVisible() && child(w,"TopicsList")) return true;
+        }
+        return false;
+    }
     void exchange() {
         auto now=Clock::now();
         if (now<checkField) return;
         checkField=now+(fieldRequest.ticket ? 35ms : 80ms);
         auto name=marker("OMWSE_Field_v1_",35200);
-        if (name.empty() || ticket || windowFor("TopicsList") || !omw_active()
+        if (name.empty() || ticket || dialogueObstructed(nullptr) || !omw_active()
             || marker("OMWSE_Dialogue_v1_",32100)!="OMWSE_Dialogue_v1_"+settings) {
             resetField();
             return;
@@ -67,7 +77,7 @@
         bool current=now<fieldRequest.deadline;
         resetField();
         if (!current || status!=1 || !text[0] || index!=-1 || !sessionActive()
-            || receiver(name)!=endpoint || windowFor("TopicsList")) return;
+            || receiver(name)!=endpoint || dialogueObstructed(nullptr)) return;
         std::string payload=message.data();
         auto service=omwse_field::service(id,payload);
         if (!service.empty()) offer={id,actor,service,now+20s};
@@ -83,7 +93,7 @@
     bool openOfferedService() {
         if (!offer.ticket) return false;
         auto now=Clock::now();
-        if (now>offer.deadline || live.actor!=offer.actor || ticket || !queuedKind.empty()
+        if (dialogueObstructed(live.window) || now>offer.deadline || live.actor!=offer.actor || ticket || !queuedKind.empty()
             || !live.field->getOnlyText().empty()) { offer={}; return false; }
         if (now<firstInput) return false;
         const auto accepted=offer;
