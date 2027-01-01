@@ -15,6 +15,7 @@
 #include <memory>
 #include <MyGUI_ScrollView.h>
 #include <MyGUI_Window.h>
+#include <MyGUI_WidgetManager.h>
 #include <MyGUI_RenderManager.h>
 #include <MyGUI_ISubWidget.h>
 #include <MyGUI_FontManager.h>
@@ -643,11 +644,13 @@ class Extension final {
     }
 public:
     void initialize() {
+        WidgetManager::getInstance().registerUnlinker(&omwse::style);
         Gui::getInstance().eventFrameStart+=newDelegate(this,&Extension::frame);
         trace("initialized");
     }
     void shutdown() {
         omwse::pageStyle("",false,false,nullptr);
+        WidgetManager::getInstance().unregisterUnlinker(&omwse::style);
         Gui::getInstance().eventFrameStart-=newDelegate(this,&Extension::frame);
         clear();
         trace("shutdown");

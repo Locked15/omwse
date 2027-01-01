@@ -15,6 +15,17 @@ PLAYER = BINDINGS + "playerscripts.hpp"
 # Require actual registrations and dispatch sites, not just LuaDoc declarations.
 # Whitespace between tokens is ignored. Keep both supported upstream signatures.
 CHECKS = {
+    "apps/openmw/mwgui/bookpage.cpp": {
+        "whole book allocation": r'newBook->visitRuns\(0,0x7FFFFFFF,CreateActiveFormat\(this\)\);',
+        "vertex budget": r'mCountVertex\+=run\.mPrintableChars\*6;',
+        "per-draw margins": (r'clipTop=static_cast<float>\(croppedParent->_getMarginTop\(\)\);'
+                             r'clipLeft=static_cast<float>\(croppedParent->_getMarginLeft\(\)\);'
+                             r'clipRight=static_cast<float>\(croppedParent->getWidth\(\)-croppedParent->_getMarginRight\(\)\);'
+                             r'clipBottom=static_cast<float>\(croppedParent->getHeight\(\)-croppedParent->_getMarginBottom\(\)\);'),
+        "page draw": (r'RenderXformrenderXform\(mCroppedParent,textFormat\.mRenderItem->getRenderTarget\(\)->getInfo\(\)\);'
+                      r'[^{}]*mBook->visitRuns\(visitTop,visitBottom,textFormat\.mFont,RenderRun\(this,glyphStream\)\);'
+                      r'textFormat\.mRenderItem->setLastVertexCount\(glyphStream\.end\(\)-vertices\);'),
+    },
     "apps/launcher/maindialog.cpp": {
         "save before detached Play": (r'voidLauncher::MainDialog::play\(\)\{if\(!writeSettings\(\)\)'
                                       r'(?:(?!voidLauncher::).)*?mGameInvoker->startProcess\('

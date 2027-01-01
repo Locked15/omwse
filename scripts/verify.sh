@@ -23,3 +23,5 @@ target/test-transcript
 c++ -std=c++20 -Wall -Wextra -Werror tests/ink.cpp -o target/test-ink
 target/test-ink
 python3 -B scripts/test_style_integration.py
+c++ -std=c++20 -Wall -Wextra -Werror tests/scroll.cpp -o target/test-scroll
+target/test-scroll

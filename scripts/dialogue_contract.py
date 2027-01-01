@@ -27,6 +27,12 @@ METHODS = {
             'getWidget(mTopicsList,"TopicsList");',
             "mTopicsList->eventItemSelected+=MyGUI::newDelegate(this,&DialogueWindow::onSelectListItem);",
         ),
+        "DialogueWindow::onWindowResize": ("updateHistory();",),
+        "DialogueWindow::onScrollbarMoved": ("mHistory->setPosition(0,static_cast<int>(pos)*-1);",),
+        "DialogueWindow::updateHistory": (
+            "mHistory->showPage(book,0);", "viewHeight=mHistory->getParent()->getHeight();",
+            "range=std::max(book->getSize().second-viewHeight,size_t(2));", "onScrollbarMoved(mScrollBar,range-1);",
+        ),
         "DialogueWindow::updateTopicsPane": (
             "mTopicsList->clear();", "getTransport().empty()",
             'if(travel)mTopicsList->addItem(gmst.find("sTravel")->mValue.getString());',

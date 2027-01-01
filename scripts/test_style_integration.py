@@ -43,12 +43,10 @@ class Integration(unittest.TestCase):
         self.assertEqual(events.count(b'omwse::historyMouseY('), 3)
         self.assertIn(b'eventMouseMove(static_cast<Widget*>(this), _left, _top);', events)
         self.assertIn(b'omwse::start();', generated[self.output.name])
-        draw = generated['MyGUI_RenderItem.cpp'].decode().splitlines()
-        self.assertEqual([line.strip() for line in draw[-3:]], [
-            'omwse::inkBegin(item.first);',
-            'item.first->doRender();',
-            'omwse::inkEnd(buffer, mLastVertexCount, _target->getInfo());',
-        ])
+        draw = generated['MyGUI_RenderItem.cpp']
+        self.assertEqual(draw.count(
+            b'omwse::renderPage(item.first, buffer, mLastVertexCount, _target->getInfo());'), 1)
+        self.assertNotIn(b'item.first->doRender();', draw)
         self.assertEqual(generated['MyGUI_TextureUtility.cpp'].count(b'omwse::inkRun();'), 1)
         for font, count in (('Manual', 1), ('TrueType', 2)):
             call = b'omwse::inkGlyph(static_cast<unsigned int>(_id));'
