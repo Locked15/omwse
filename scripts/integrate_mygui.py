@@ -34,6 +34,17 @@ namespace omwse
                    '\t' * 5 + 'omwse::inkEnd(buffer, mLastVertexCount, _target->getInfo());')
 
 
+def history_input(source):
+    header = '#include "MyGUI_Widget.h"'
+    source = replace(source, header, header + '\nnamespace omwse { int historyMouseY(MyGUI::Widget*, int) noexcept; }')
+    for method in ('onMouseMove', 'onMouseButtonPressed', 'onMouseButtonReleased'):
+        # The BookPage consumes document coordinates. Other listeners keep
+        # the original mouse event in viewport coordinates.
+        call = method + '(_left, _top'
+        source = replace(source, call, method + '(_left, omwse::historyMouseY(static_cast<Widget*>(this), _top)')
+    return source
+
+
 def trace_entry(source, unit, signature, declaration, call, expected=1):
     header = f'#include "MyGUI_{unit}.h"'
     source = replace(source, header, header + '\nnamespace omwse { void ' + declaration + ' noexcept; }')
@@ -45,13 +56,15 @@ def generate(source, output):
     if source.parent.resolve() == output.parent.resolve():
         raise ValueError('Use a separate MyGUI build directory')
     units = {output.name: integrate(source.read_text(encoding='utf-8'))}
-    for unit in ('RenderItem', 'TextureUtility', 'ResourceManualFont', 'ResourceTrueTypeFont'):
+    for unit in ('RenderItem', 'TextureUtility', 'WidgetInput', 'ResourceManualFont', 'ResourceTrueTypeFont'):
         name = f'MyGUI_{unit}.cpp'
         if name in units:
             raise ValueError('Conflicting generated file names')
         original = (source.parent / name).read_text(encoding='utf-8')
         if unit == 'RenderItem':
             units[name] = render(original)
+        elif unit == 'WidgetInput':
+            units[name] = history_input(original)
         elif unit == 'TextureUtility':
             units[name] = trace_entry(
                 original, unit, 'uint32 toNativeColour(const Colour& _colour, VertexColourType _format)',

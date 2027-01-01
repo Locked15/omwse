@@ -8,7 +8,7 @@ endif()
 # FreeType and runtime. Compile the engine only once for both configurations.
 include("${MYGUI_ROOT}/MyGUIEngine/MyGUIEngine.list")
 set(INTEGRATED_SOURCES)
-foreach(unit IN ITEMS Gui RenderItem ResourceManualFont ResourceTrueTypeFont TextureUtility)
+foreach(unit IN ITEMS Gui RenderItem WidgetInput ResourceManualFont ResourceTrueTypeFont TextureUtility)
     set(original "src/MyGUI_${unit}.cpp")
     if(NOT original IN_LIST SOURCE_FILES)
         message(FATAL_ERROR "Expected MyGUI 3.4.3 source ${original}")

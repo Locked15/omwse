@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cmath>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -21,9 +22,55 @@ struct Entry {
 struct Palette {
     std::uint32_t normal=0, notify=0, header=0;
 };
+struct Hidden {
+    std::size_t first,after;
+};
+
+// Map visible points back to the original BookPage for hit testing. Keep
+// cuts in native screen pixels, independent of the renderer's NDC format.
+struct Layout {
+    struct Cut { int top, height; std::size_t startVertex; };
+    std::vector<Cut> cuts;
+    int bottom=0;
+    int nativeY(int visual) const {
+        if (cuts.empty()) return visual;
+        for (auto cut:cuts) {
+            if (visual<cut.top) break;
+            visual+=cut.height;
+        }
+        // The vacant tail must never select off-screen hyperlinks.
+        return visual>=bottom ? -1000000 : visual;
+    }
+    template<class Vertex,class Baseline>
+    void compact(Vertex* vertices,std::size_t count,const std::vector<Hidden>& hidden,
+                 int top,int end,float pixel,Baseline lineTop) {
+        cuts.clear();
+        bottom=end;
+        if (!(pixel>0) || end<=top || !count || hidden.empty() || !vertices) return;
+        int previous=top;
+        for (const auto& range:hidden) {
+            if (range.after<=range.first || range.after>=count/6) continue;
+            const int start=lineTop(range.first);
+            const int stop=lineTop(range.after);
+            if (start<previous || start>=stop || stop>end) continue;
+            cuts.push_back({start,stop-start,range.after*6});
+            previous=stop;
+        }
+        std::size_t index=0;
+        int offset=0;
+        for (std::size_t i=0;i<count;++i) {
+            if (index<cuts.size() && i==cuts[index].startVertex) {
+                offset+=cuts[index].height;
+                ++index;
+            }
+            if (offset) vertices[i].y+=pixel*static_cast<float>(offset);
+        }
+    }
+};
 struct Page {
     static constexpr std::size_t maxGlyphs=16384;
     std::vector<Entry> rows;
+    std::vector<Hidden> hidden;
     std::u32string glyphs;
     std::vector<std::size_t> starts;
     bool headings=false, italic=false;
@@ -45,6 +92,7 @@ struct Page {
     // Unknown widgets, truncated geometry and native links stay unchanged.
     template<class Vertex>
     std::size_t paint(Vertex* vertices, std::size_t count, const Palette& palette, float aspect=1.f, float right=1.f) {
+        hidden.clear();
         if (!vertices || glyphs.empty() || starts.empty() || starts.front()!=0 ||
             glyphs.size()>maxGlyphs || count!=glyphs.size()*6 || !palette.normal) return 0;
         if (starts.back()!=glyphs.size()) starts.push_back(glyphs.size());
@@ -94,8 +142,9 @@ struct Page {
                     for (auto v=start;v!=end;++v) v->colour=palette.normal;
                     ++changed;
                 } else if (!headings) {
-                    // The title has no hyperlinks. Keep the native paragraph
-                    // spacing and the exact positions of all interactive text.
+                    // Only a whole matched title may collapse. The response
+                    // below it and all later lines share the same transform.
+                    hidden.push_back({first,starts[limit]});
                     for (auto v=start;v!=end;++v) v->colour=0;
                     ++changed;
                 }

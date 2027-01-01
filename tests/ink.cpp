@@ -64,4 +64,30 @@ int main(){
     linkOnly.line(U"Travel",link);
     linkOnly.render();
     assert(linkOnly.get(0).colour==link);
+    // Two hidden titles with a link after each. Check the inverse at each
+    // boundary, the empty tail, and replacement by a newly scrolled page.
+    for (float scale:{.001f,.0025f,.01f}) {
+        Draw d;
+        d.page.add(Role::heading,U"Town");
+        d.line(U"Ask",palette.notify);
+        d.line(U"Town",palette.header);
+        d.line(U"Link",link);
+        d.line(U"Ask",palette.notify);
+        d.line(U"Town",palette.header);
+        d.line(U"Link",link);
+        d.render();
+        assert(d.page.hidden.size()==2);
+        Layout layout;
+        auto y=[](std::size_t n){ return n==3?89:n==7?105:n==14?155:171; };
+        layout.compact(d.batch.data(),d.batch.size(),d.page.hidden,40,220,scale,y);
+        assert(d.get(0).y==.04f);
+        assert(std::abs(d.get(7).y-.04f-16*scale)<.00001f);
+        assert(std::abs(d.get(18).y-.04f-32*scale)<.00001f);
+        assert(d.get(18).colour==link);
+        assert(layout.nativeY(88)==88 && layout.nativeY(89)==105);
+        assert(layout.nativeY(138)==154 && layout.nativeY(139)==171);
+        assert(layout.nativeY(187)==219 && layout.nativeY(188)<0);
+        layout.compact(d.batch.data(),d.batch.size(),{},40,220,scale,y);
+        assert(layout.nativeY(139)==139 && layout.nativeY(188)==188);
+    }
 }
