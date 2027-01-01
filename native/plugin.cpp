@@ -105,12 +105,12 @@ struct Item {
     Widget* capture;
     bool operator==(const Item&) const = default;
 };
-EditBox* receiver() {
+EditBox* receiver(const std::string& name="OMWSE_Dialogue_Result_v1") {
     auto roots=Gui::getInstance().getEnumerator();
     EditBox* result=nullptr;
     while (roots.next()) {
         auto* w=roots.current();
-        if (w->getName()!="OMWSE_Dialogue_Result_v1") continue;
+        if (w->getName()!=name) continue;
         // LuaTextEdit also has WidgetExtension's content container. Its
         // private editor can change order when the layout is updated.
         if (result || w->getTypeName()!="LuaTextEdit" || w->getVisible()) return nullptr;
@@ -148,6 +148,18 @@ Line lineContext() {
                 return {};
     }
     return result;
+}
+// An opt-in listener can checkpoint a displayed exchange immediately,
+// including the last turn before Goodbye. Never send drafts or topic clicks.
+std::string encodeLine(const std::string& value) {
+    constexpr char digits[]="0123456789abcdef";
+    std::string out;
+    out.reserve(2*value.size());
+    for (unsigned char c:value) {
+        out.push_back(digits[c>>4]);
+        out.push_back(digits[c&15]);
+    }
+    return out;
 }
 struct View {
     EditBox* endpoint=nullptr;
@@ -190,13 +202,14 @@ class Extension final {
         ticket=0;
     }
     Clock::time_point sent, hoverSince, nextPoll, checkSession{};
-    std::string kind, hover, prepared, draft, submitted;
+    std::string kind, hover, prepared, draft, submitted, submittedScene;
     bool answerVisible=false;
     static constexpr int chatHeight=108;
     bool hovered=false,disabled=false;
     void clear() {
         live={};
         submitted.clear();
+        submittedScene.clear();
         cancelQueued();
         answerVisible=false;
         cancelTicket();
@@ -252,7 +265,7 @@ class Extension final {
         while (roots.next()) {
             const auto& name=roots.current()->getName();
             if (!name.starts_with(prefix)) continue;
-            if (!value.empty() || name.size()>prefix.size()+8196) return;
+            if (!value.empty() || name.size()>prefix.size()+32004) return;
             value=name.substr(prefix.size());
         }
         if (value.empty() || value==settings) return;
@@ -367,6 +380,7 @@ class Extension final {
             trace("question_restored");
         }
         submitted.clear();
+        submittedScene.clear();
     }
     void edited(EditBox* field) {
         if (field==live.field) {
@@ -385,6 +399,7 @@ class Extension final {
         request("ask",query);
         if (ticket) {
             submitted=query;
+            submittedScene=lineContext().scene;
             field->setOnlyText("");
             if (!answerVisible) live.hint->setOnlyText("");
         }
@@ -476,11 +491,23 @@ class Extension final {
                     trace("result_sent");
                     if (snapshot()!=live) return;
                 }
-                submitted.clear();
                 live.hint->setOnlyText(text.data());
                 live.hint->setTextCursor(0);
                 answerVisible=true;
-                if (live.endpoint && !lineContext().scene.empty()) omw_presented(polled);
+                const auto question=std::move(submitted);
+                const auto scene=std::move(submittedScene);
+                submitted.clear();
+                submittedScene.clear();
+                if (live.endpoint && !scene.empty() && lineContext().scene==scene
+                    && live.hint->getOnlyText().asUTF8()==text.data() && snapshot()==live && sessionActive()) {
+                    omw_presented(polled);
+                    if (auto* sink=receiver("OMWSE_Dialogue_Journal_v1_"+scene)) {
+                        auto wire=std::to_string(polled)+" "+encodeLine(question)+" "+encodeLine(text.data());
+                        sink->setOnlyText(wire);
+                        sink->eventEditTextChange(sink);
+                        trace("journal_sent");
+                    }
+                }
                 trace("answer_displayed");
                 return;
             }
