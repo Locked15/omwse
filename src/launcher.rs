@@ -33,12 +33,26 @@ fn regular(path: &Path, directory: bool) -> io::Result<()> {
     }
 }
 
+// Wine may still have the directory open during MyGUI shutdown. Try
+// again after stopping the adapter, before releasing the process lock.
+// Never enumerate or delete files, another session, or a directory link.
+struct EmptyMailbox(PathBuf);
+impl Drop for EmptyMailbox {
+    fn drop(&mut self) {
+        if regular(&self.0, true).is_ok() {
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+}
+
 struct Session {
     marker: PathBuf,
     lease: PathBuf,
     ready: PathBuf,
     token: String,
+    // Fields are dropped in declaration order.
     extension: Extension,
+    _mailbox: EmptyMailbox,
     _lock: File,
 }
 
@@ -73,6 +87,7 @@ impl Session {
             marker,
             lease: dir.join(format!("{token}.game")),
             ready: dir.join(format!("{token}.ready")),
+            _mailbox: EmptyMailbox(dir.join(format!("transactions-{token}"))),
             token,
             extension,
             _lock: lock,
