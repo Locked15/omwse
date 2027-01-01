@@ -25,13 +25,11 @@ def render(source):
 #include <cstddef>
 namespace omwse
 {
-    void inkBegin(MyGUI::ISubWidget*) noexcept;
-    void inkEnd(MyGUI::Vertex*, std::size_t, const MyGUI::RenderTargetInfo&) noexcept;
+    void renderPage(MyGUI::ISubWidget*, MyGUI::Vertex*, std::size_t&,
+                    const MyGUI::RenderTargetInfo&);
 }""")
-    draw = 'item.first->doRender();'
-    return replace(source, draw,
-                   'omwse::inkBegin(item.first);\n' + '\t' * 5 + draw + '\n' +
-                   '\t' * 5 + 'omwse::inkEnd(buffer, mLastVertexCount, _target->getInfo());')
+    return replace(source, 'item.first->doRender();',
+                   'omwse::renderPage(item.first, buffer, mLastVertexCount, _target->getInfo());')
 
 
 def history_input(source):
