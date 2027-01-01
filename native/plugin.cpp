@@ -32,6 +32,7 @@ extern "C" int32_t omw_options(const char*, size_t);
 extern "C" void omw_release();
 extern "C" void omw_presented(uint64_t);
 extern "C" void omw_cancel(uint64_t);
+extern "C" uint64_t omw_rewrite(const char*, const char*, const char*);
 extern "C" uint64_t omw_request(const char*, const char*, const char*, size_t, const char* const*, const char* const*);
 extern "C" int32_t omw_poll_v2(uint64_t, int32_t*, char*, size_t, char*, size_t);
 
@@ -166,11 +167,10 @@ struct View {
     EditBox* endpoint=nullptr;
     Window* window=nullptr;
     EditBox* field=nullptr;
-    EditBox* hint=nullptr;
     std::string actor;
     std::vector<Item> items;
     bool sameConversation(const View& other) const {
-        return field && field==other.field && hint==other.hint && window==other.window && actor==other.actor;
+        return field && field==other.field && window==other.window && actor==other.actor;
     }
     bool operator==(const View&) const = default;
 };
@@ -178,6 +178,7 @@ class Extension final {
     View live;
 #include "field.inc"
 #include "editor.inc"
+#include "transcript.inc"
     Line expected;
     EditBox* expectedEndpoint=nullptr;
     Clock::time_point lineDeadline{};
@@ -185,7 +186,7 @@ class Extension final {
         if (expected.scene.empty()) return;
         auto line=lineContext();
         if (!live.field || !live.endpoint || live.endpoint!=expectedEndpoint || !enabled
-            || ticket || !queuedKind.empty() || !live.field->getOnlyText().empty()
+            || ticket || !queuedKind.empty()
             || Clock::now()>lineDeadline || line.scene!=expected.scene) {
             expected={};
             return;
@@ -194,7 +195,8 @@ class Extension final {
         expected={};
         if (line.hex.empty() || snapshot()!=live) return;
         kind="rewrite";
-        ticket=omw_request(kind.c_str(),live.actor.c_str(),line.hex.c_str(),0,nullptr,nullptr);
+        rewriting=line;
+        ticket=omw_rewrite(live.actor.c_str(),sourceQuestion.c_str(),line.hex.c_str());
         sent=Clock::now();
         nextPoll=sent+25ms;
         if (ticket) trace("sent rewrite");
@@ -207,10 +209,20 @@ class Extension final {
     Clock::time_point sent, hoverSince, nextPoll, checkSession{};
     std::string kind, hover, prepared, draft, submitted, submittedScene;
     bool answerVisible=false;
-    static constexpr int chatHeight=108;
+    static constexpr int chatHeight=34;
+    bool previewDraft=false;
     bool hovered=false,disabled=false;
-    void clear() {
+    void clear(bool keepTopic=false) {
         resetField();
+        waiting={};
+        rewriting={};
+        if (!keepTopic) {
+            expected={};
+            sourceTicket=0;
+            sourceQuestion.clear();
+        }
+        lastAnswer.clear();
+        previewDraft=false;
         if (live.field) offer={};
         live={};
         submitted.clear();
@@ -253,7 +265,6 @@ class Extension final {
             auto* field=parent ? parent->findWidget("OMWSE_Input") : nullptr;
             if (!field || !field->getVisible()) continue;
             field->setVisible(false);
-            if (auto* hint=parent->findWidget("OMWSE_Hint")) hint->setVisible(false);
             auto* history=child(window,"History",3);
             auto* area=history ? history->getParent() : nullptr;
             auto* scroll=child(window,"VScroll");
@@ -306,13 +317,8 @@ class Extension final {
             area->setSize(area->getWidth(),area->getHeight()-chatHeight);
             scroll->setSize(scroll->getWidth(),scroll->getHeight()-chatHeight);
             auto align=Align::HStretch|Align::Bottom;
-            auto* hint=parent->createWidget<EditBox>("MW_TextBoxEditWithBorder",15,area->getTop()+area->getHeight()+1,
-                area->getWidth(),chatHeight-33,align,"OMWSE_Hint");
-            hint->setEditReadOnly(true);
-            hint->setEditMultiLine(true);
-            hint->setEditWordWrap(true);
-            hint->setNeedMouseFocus(true);
-            auto* edit=parent->createWidget<EditBox>("MW_TextEdit",15,hint->getTop()+chatHeight-32,area->getWidth(),26,align,"OMWSE_Input");
+            auto* edit=parent->createWidget<EditBox>("MW_TextEdit",15,area->getTop()+area->getHeight()+5,
+                area->getWidth(),26,align,"OMWSE_Input");
             edit->setMaxTextLength(480);
             edit->eventEditSelectAccept+=newDelegate(this,&Extension::submit);
             edit->eventEditTextChange+=newDelegate(this,&Extension::edited);
@@ -324,12 +330,9 @@ class Extension final {
             area->setSize(area->getWidth(),area->getHeight()-chatHeight);
             scroll->setSize(scroll->getWidth(),scroll->getHeight()-chatHeight);
             field->setVisible(true);
-            if (auto* message=parent->findWidget("OMWSE_Hint")) message->setVisible(true);
         }
         v.field=field->castType<EditBox>(false);
-        auto* hint=parent->findWidget("OMWSE_Hint");
-        v.hint=hint ? hint->castType<EditBox>(false) : nullptr;
-        return v.field && v.hint;
+        return v.field!=nullptr;
     }
     View snapshot() {
         View v;
@@ -362,7 +365,7 @@ class Extension final {
         return v;
     }
     void request(const std::string& operation,const std::string& input) {
-        if (live.items.empty() || input.empty()) return;
+        if (live.items.empty() || input.empty() || waiting.id) return;
         expected={};
         // The player script reports the current participant on the next MENU
         // update. Capture fast input, but start no job on a previous profile.
@@ -394,32 +397,33 @@ class Extension final {
         if (field==live.field) {
             offer={};
             draft.clear();
+            previewDraft=false;
             cancelQueued();
-            if (kind!="ask") cancelTicket();
+            if (kind=="preview" || kind=="click") cancelTicket();
+            hovered=true;
             prepared.clear();
         }
     }
     void submit(EditBox* field) {
-        if (disabled || !enabled || !live.field || field!=live.field || (ticket && kind=="ask") || snapshot()!=live) return;
+        if (disabled || !enabled || waiting.id || !live.field || field!=live.field || (ticket && kind=="ask") || snapshot()!=live) return;
         std::string query=field->getOnlyText().asUTF8();
         if (query.empty()) return;
         prepared.clear();
         draft.clear();
+        previewDraft=false;
         request("ask",query);
         if (ticket) {
+            answerVisible=false;
             submitted=query;
             submittedScene=lineContext().scene;
+            if (live.endpoint && !submittedScene.empty() && !present(ticket,"q",query)) {
+                cancelTicket();
+                submitted.clear();
+                submittedScene.clear();
+                trace("history_unavailable");
+                return;
+            }
             field->setOnlyText("");
-            if (!answerVisible) live.hint->setOnlyText("");
-        }
-    }
-    void insert(const std::string& text) {
-        std::string old=live.field->getOnlyText().asUTF8();
-        if (!text.empty() && (old.empty() || old==draft)) {
-            live.field->setOnlyText(text);
-            draft=text;
-            InputManager::getInstance().setKeyFocusWidget(live.field);
-            trace("draft_inserted");
         }
     }
     void wheel(Widget* sender,int delta) {
@@ -431,9 +435,10 @@ class Extension final {
     }
     void click(Widget* sender) {
         offer={};
-        if (disabled || !enabled || !draftsEnabled || queuedKind=="ask" || (ticket && kind=="ask") || snapshot()!=live) return;
+        if (disabled || !enabled || waiting.id || !draftsEnabled || queuedKind=="ask" || (ticket && kind=="ask") || snapshot()!=live) return;
         for (const auto& item:live.items) {
             if (item.capture!=sender || !usable(sender)) continue;
+            if (ticket && kind=="rewrite") return;
             if (hover==item.label && !prepared.empty()) {
                 insert(prepared);
                 prepared.clear();
@@ -442,7 +447,7 @@ class Extension final {
         }
     }
     void focus(Widget* sender) {
-        if (!previewEnabled) return;
+        if (!previewEnabled || !draftsEnabled || !live.field || waiting.id || !expected.scene.empty()) return;
         std::string current;
         for (const auto& item:live.items)
             if (item.capture==sender) current=item.label;
@@ -454,6 +459,7 @@ class Extension final {
             if (kind=="preview") cancelTicket();
         }
         if (!hover.empty() && !hovered && !ticket && Clock::now()-hoverSince>=550ms) {
+            if (!previewDraft && !live.field->getOnlyText().empty()) return;
             hovered=true;
             request("preview",hover);
         }
@@ -476,16 +482,12 @@ class Extension final {
         trace("reply "+kind);
         if (kind=="preview") {
             prepared=text.data();
-            if (!answerVisible) live.hint->setOnlyText(prepared);
+            insert(prepared,true);
         } else if (kind=="click") {
             insert(text.data());
         } else if (kind=="rewrite") {
-            if (index==-1 && text[0] && !message[0] && snapshot()==live && sessionActive()) {
-                live.hint->setOnlyText(text.data());
-                live.hint->setTextCursor(0);
-                answerVisible=true;
-                trace("rewrite_displayed");
-            }
+            if (index==-1 && text[0] && !message[0])
+                present(polled,"r",text.data());
         } else if (kind=="ask") {
             if (index<0) {
                 if (!text[0]) { restoreQuestion(); return; }
@@ -501,24 +503,13 @@ class Extension final {
                     trace("result_sent");
                     if (snapshot()!=live) return;
                 }
-                live.hint->setOnlyText(text.data());
-                live.hint->setTextCursor(0);
-                answerVisible=true;
-                const auto question=std::move(submitted);
-                const auto scene=std::move(submittedScene);
+                if (!present(polled,"a",text.data())) {
+                    trace("history_unavailable");
+                    if (!message[0]) restoreQuestion();
+                    return;
+                }
                 submitted.clear();
                 submittedScene.clear();
-                if (live.endpoint && !scene.empty() && lineContext().scene==scene
-                    && live.hint->getOnlyText().asUTF8()==text.data() && snapshot()==live && sessionActive()) {
-                    omw_presented(polled);
-                    if (auto* sink=receiver("OMWSE_Dialogue_Journal_v1_"+scene)) {
-                        auto wire=std::to_string(polled)+" "+encodeLine(question)+" "+encodeLine(text.data());
-                        sink->setOnlyText(wire);
-                        sink->eventEditTextChange(sink);
-                        trace("journal_sent");
-                    }
-                }
-                trace("answer_displayed");
                 return;
             }
             if (size_t(index)>=live.items.size() || !sessionActive()) { restoreQuestion(); return; }
@@ -529,8 +520,11 @@ class Extension final {
 #ifdef OMWSE_TEST
             if (stage==61 && selected.kind=="topic") topicDispatched=true;
 #endif
+            auto question=std::move(submitted);
             clear();
             if (selected.kind=="topic") {
+                sourceQuestion=std::move(question);
+                sourceTicket=polled;
                 expected=lineContext();
                 expectedEndpoint=receiver();
                 lineDeadline=Clock::now()+1500ms;
@@ -569,7 +563,10 @@ class Extension final {
                 live.endpoint=v.endpoint;
             if (v!=live) {
                 const bool refresh=v.sameConversation(live);
-                if (!refresh) clear();
+                // Selecting a native topic rebuilds the list. Retain its
+                // source only across that rebuild, within this exact scene.
+                if (!refresh) clear(!live.field && v.field && v.endpoint && v.endpoint==expectedEndpoint
+                    && !expected.scene.empty() && lineContext().scene==expected.scene);
                 live=std::move(v);
                 if (live.field) {
                     if (refresh) {
@@ -581,11 +578,9 @@ class Extension final {
                         hover.clear();
                         prepared.clear();
                         hovered=false;
-                        if (!answerVisible) live.hint->setOnlyText("");
                     } else {
                         firstInput=Clock::now()+220ms;
                         live.field->setOnlyText("");
-                        live.hint->setOnlyText("");
                     }
                     trace("dialogue options="+std::to_string(live.items.size()));
                 }
@@ -598,6 +593,7 @@ class Extension final {
                 editorFocus();
                 exchange();
             } else if (openOfferedService()) return;
+            if (awaitHistory()) return;
             readLine();
             if (live.field && !queuedKind.empty() && Clock::now()>=firstInput) {
                 auto operation=queuedKind;
@@ -613,7 +609,7 @@ class Extension final {
 #else
             if (live.field) focus(InputManager::getInstance().getMouseFocusWidget());
 #endif
-            if (live.field) poll();
+            if (live.field && !waiting.id) poll();
         } catch (...) {
             trace("adapter_error");
             try { deactivate(); } catch (...) { disabled=true; }
