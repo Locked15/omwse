@@ -1,4 +1,6 @@
 #include <cassert>
+#include "../native/ink.hpp"
+namespace omwse { void rememberRow(ink::Role,const std::string&) {} }
 #include <chrono>
 #include <cstdint>
 #include <string>

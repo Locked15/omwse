@@ -20,3 +20,6 @@ c++ -std=c++20 -Wall -Wextra -Werror tests/field.cpp -o target/test-field
 target/test-field
 c++ -std=c++20 -Wall -Wextra -Werror tests/transcript.cpp -o target/test-transcript
 target/test-transcript
+c++ -std=c++20 -Wall -Wextra -Werror tests/ink.cpp -o target/test-ink
+target/test-ink
+python3 -B scripts/test_style_integration.py
