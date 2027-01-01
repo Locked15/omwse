@@ -110,8 +110,15 @@ EditBox* receiver() {
     while (roots.next()) {
         auto* w=roots.current();
         if (w->getName()!="OMWSE_Dialogue_Result_v1") continue;
-        if (result || w->getChildCount()!=1) return nullptr;
-        result=w->getChildAt(0)->castType<EditBox>(false);
+        // LuaTextEdit also has WidgetExtension's content container. Its
+        // private editor can change order when the layout is updated.
+        if (result || w->getTypeName()!="LuaTextEdit" || w->getVisible()) return nullptr;
+        for (size_t i=0;i<w->getChildCount();++i) {
+            if (auto* editor=w->getChildAt(i)->castType<EditBox>(false)) {
+                if (result) return nullptr;
+                result=editor;
+            }
+        }
         if (!result) return nullptr;
     }
     return result;
