@@ -17,6 +17,8 @@
 #include <MyGUI_Window.h>
 #include <MyGUI_RenderManager.h>
 #include <MyGUI_ISubWidget.h>
+#include <MyGUI_FontManager.h>
+#include <MyGUI_IFont.h>
 #include <MyGUI_TextureUtility.h>
 #include <MyGUI_VertexData.h>
 #include "ink.hpp"
@@ -574,8 +576,10 @@ class Extension final {
             const auto prefix="OMWSE_Style_v1_"+scene+"_";
             bool styled=styleId.starts_with(prefix) && styleId.size()==prefix.size()+2
                 && styleId.find_first_not_of("01",prefix.size())==std::string::npos;
+            auto* bye=window ? child(window,"ByeButton") : nullptr;
+            auto* label=bye ? bye->castType<MyGUI::TextBox>(false) : nullptr;
             omwse::pageStyle(styled ? scene : std::string{},styled && styleId[prefix.size()]=='1',
-                styled && styleId.back()=='1',history ? history->getParent() : nullptr);
+                styled && styleId.back()=='1',history,label ? label->getFontHeight() : 0);
             // The first player widget arrives one frame after the dialogue.
             // A queued keystroke has not created a transaction yet. Keep it
             // only when the endpoint is the sole addition to this exact view.

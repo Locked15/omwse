@@ -4,6 +4,9 @@ namespace omwse {
 namespace {
 struct InkState {
     ink::Page page;
+    ink::Layout layout;
+    MyGUI::Widget* history=nullptr;
+    int historyTop=0, fontSize=0;
     ink::Palette colours;
     std::string scene;
     MyGUI::IntCoord clip;
@@ -20,7 +23,13 @@ std::uint32_t themeColour(const std::string& key) {
     return packed;
 }
 }
-void pageStyle(const std::string& scene, bool headings, bool italic, MyGUI::Widget* viewport) {
+void pageStyle(const std::string& scene, bool headings, bool italic, MyGUI::Widget* history, int fontSize=0) {
+    auto* viewport=history ? history->getParent() : nullptr;
+    if (history!=style.history || scene!=style.scene || headings!=style.page.headings ||
+        !history || history->getAbsoluteTop()!=style.historyTop) style.layout.cuts.clear();
+    style.history=history;
+    style.historyTop=history ? history->getAbsoluteTop() : 0;
+    style.fontSize=fontSize;
     style.visible=false;
     if (scene!=style.scene) {
         style.page.rows.clear();
@@ -35,6 +44,11 @@ void pageStyle(const std::string& scene, bool headings, bool italic, MyGUI::Widg
     style.page.italic=italic;
     style.clip=viewport->getAbsoluteCoord();
     style.visible=true;
+}
+int historyMouseY(MyGUI::Widget* widget,int top) noexcept {
+    if (!style.visible || widget!=style.history || !widget || style.page.headings ||
+        style.historyTop!=widget->getAbsoluteTop()) return top;
+    return style.layout.nativeY(top);
 }
 void rememberRow(ink::Role role, const std::string& text) {
     if (!style.visible) return;
@@ -72,10 +86,27 @@ void inkEnd(MyGUI::Vertex* vertices,std::size_t count,const MyGUI::RenderTargetI
     }
     const float right=2.f*((rect.right()-target.leftOffset)*target.pixScaleX+target.hOffset)-1.f;
     try {
+        style.layout.cuts.clear();
         const auto changed=style.page.paint(vertices,count,style.colours,target.pixScaleX/target.pixScaleY,right);
+        if (!style.page.hidden.empty()) {
+            auto& manager=MyGUI::FontManager::getInstance();
+            auto* font=manager.getByName(manager.getDefaultFont());
+            if (font && font->getDefaultHeight()>0) {
+                const float scale=style.fontSize>=8 && style.fontSize<=128
+                    ? style.fontSize/static_cast<float>(font->getDefaultHeight()) : 1.f;
+                const auto top=[&](std::size_t index) {
+                    const auto* glyph=font->getGlyphInfo(style.page.glyphs[index]);
+                    if (!glyph) return -1000000;
+                    const float y=((1.f-vertices[index*6].y)*.5f-target.vOffset)/target.pixScaleY+target.topOffset;
+                    return static_cast<int>(std::lround(y-glyph->bearingY*scale));
+                };
+                style.layout.compact(vertices,count,style.page.hidden,rect.top,rect.bottom(),2.f*target.pixScaleY,top);
+            }
+        }
 #ifdef OMWSE_TEST
         static unsigned samples=0;
-        if (changed && samples++<24) trace("ink_applied "+std::to_string(changed));
+        if (changed && samples++<24) trace("ink_applied "+std::to_string(changed)
+            +" cuts="+std::to_string(style.layout.cuts.size()));
 #else
         (void)changed;
 #endif

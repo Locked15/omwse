@@ -17,6 +17,10 @@ class Integration(unittest.TestCase):
         self.source.write_text('#include "MyGUI_Gui.h"\nmIsInitialise = true;\nBackwardCompatibility::shutdown();')
         for unit, body in (
             ('RenderItem', 'item.first->doRender();'),
+            ('WidgetInput', '#include "MyGUI_Widget.h"\nonMouseMove(_left, _top);\n'
+                            'onMouseButtonPressed(_left, _top, _id);\n'
+                            'onMouseButtonReleased(_left, _top, _id);\n'
+                            'eventMouseMove(static_cast<Widget*>(this), _left, _top);'),
             ('TextureUtility', 'uint32 toNativeColour(const Colour& _colour, VertexColourType _format)\n\t{'),
             ('ResourceManualFont', 'const GlyphInfo* ResourceManualFont::getGlyphInfo(Char _id) const\n\t{'),
             ('ResourceTrueTypeFont', 'const GlyphInfo* ResourceTrueTypeFont::getGlyphInfo(Char _id) const\n\t{\n' * 2),
@@ -35,6 +39,9 @@ class Integration(unittest.TestCase):
         self.assertEqual(originals, files(self.source.parent))
         self.assertEqual(generated, files(self.output.parent))
         self.assertEqual(originals.keys(), generated.keys())
+        events = generated['MyGUI_WidgetInput.cpp']
+        self.assertEqual(events.count(b'omwse::historyMouseY('), 3)
+        self.assertIn(b'eventMouseMove(static_cast<Widget*>(this), _left, _top);', events)
         self.assertIn(b'omwse::start();', generated[self.output.name])
         draw = generated['MyGUI_RenderItem.cpp'].decode().splitlines()
         self.assertEqual([line.strip() for line in draw[-3:]], [
