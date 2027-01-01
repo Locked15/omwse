@@ -144,6 +144,7 @@ struct Pending {
     id: u64,
     dir: PathBuf,
     selectable: usize,
+    field: bool,
 }
 
 impl Drop for Pending {
@@ -328,8 +329,10 @@ pub unsafe extern "C" fn omw_request(
     else {
         return 0;
     };
-    if !matches!(kind.as_str(), "ask" | "click" | "preview" | "rewrite")
-        || (kind == "rewrite" && (count != 0 || state.root.is_none()))
+    if !matches!(
+        kind.as_str(),
+        "ask" | "click" | "preview" | "rewrite" | "field"
+    ) || (matches!(kind.as_str(), "rewrite" | "field") && (count != 0 || state.root.is_none()))
     {
         return 0;
     }
@@ -379,8 +382,13 @@ pub unsafe extern "C" fn omw_request(
     let Ok(options) = OPTIONS_HEX.lock() else {
         return 0;
     };
+    if kind == "field" && options.is_empty() {
+        return 0;
+    }
     if !options.is_empty() {
-        if let Some(id) = state.receipt {
+        if let Some(id) = state.receipt
+            && kind != "field"
+        {
             out.push_str(&format!("receipt.v1 {id}\n"));
         }
         out.push_str("options.v1 ");
@@ -410,6 +418,7 @@ pub unsafe extern "C" fn omw_request(
         id,
         dir,
         selectable: if kind == "ask" { count } else { 0 },
+        field: kind == "field",
     });
     id
 }
@@ -468,7 +477,7 @@ type Reply = (i32, String, String);
 // bounded result event. The mod must independently verify game preconditions.
 fn result_frame(p: &Pending, body: &str) -> Result<Option<Reply>, ()> {
     if let Some((base, tail)) = body.split_once("\nresult.v1 ") {
-        if !p.isolated || p.selectable == 0 {
+        if !p.isolated || (p.selectable == 0 && !p.field) {
             return Err(());
         }
         let payload = tail.strip_suffix('\n').ok_or(())?;
@@ -585,6 +594,7 @@ mod tests {
             id: 42,
             dir: PathBuf::new(),
             selectable: 2,
+            field: false,
         };
         assert_eq!(parse(&p, "40\n-1\n41\n"), Ok(None));
         assert_eq!(parse(&p, "40-1\n-1\n41\n"), Ok(None));
@@ -625,6 +635,7 @@ mod tests {
             id: 77,
             isolated: true,
             selectable: 1,
+            field: false,
         };
         let good = "77\n-1\n41\nresult.v1 example 4 90 40\n";
         assert_eq!(
@@ -645,6 +656,12 @@ mod tests {
         p.id = 77;
         p.selectable = 0;
         assert!(result_frame(&p, good).is_err());
+        p.field = true;
+        assert!(result_frame(&p, good).is_ok());
+        assert!(result_frame(&p, &good.replace("-1", "0")).is_err());
+        p.isolated = false;
+        assert!(result_frame(&p, good).is_err());
+        p.field = false;
         p.selectable = 1;
         p.isolated = false;
         assert!(result_frame(&p, good).is_err());
@@ -823,5 +840,54 @@ mod tests {
                 .contains("receipt.v1")
         );
         omw_cancel(new_id);
+        assert_eq!(send(c"field", c"barter"), 0);
+        let id = unsafe {
+            omw_request(
+                c"field".as_ptr(),
+                c"N".as_ptr(),
+                c"Question".as_ptr(),
+                0,
+                ptr::null(),
+                ptr::null(),
+            )
+        };
+        assert!(id > new_id);
+        let path = root.join(id.to_string());
+        assert_eq!(
+            fs::read_to_string(path.join("request.txt")).unwrap(),
+            format!("{id}\nfield\n4e\n5175657374696f6e\n\n\noptions.v1 41\n")
+        );
+        fs::write(
+            path.join("response.txt"),
+            format!("{id}\n-1\n41\nresult.v1 offer travel\n"),
+        )
+        .unwrap();
+        let mut result = [0u8; 161];
+        assert_eq!(
+            unsafe {
+                omw_poll_v2(
+                    id,
+                    &mut index,
+                    text.as_mut_ptr().cast(),
+                    4,
+                    result.as_mut_ptr().cast(),
+                    161,
+                )
+            },
+            1
+        );
+        assert_eq!(index, -1);
+        assert_eq!(
+            CStr::from_bytes_until_nul(&result)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            format!("{id} offer travel")
+        );
+        assert_eq!(
+            unsafe { omw_poll(id, &mut index, text.as_mut_ptr().cast(), 4) },
+            -1
+        );
+        assert!(!path.exists());
     }
 }
