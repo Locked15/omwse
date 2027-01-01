@@ -1,0 +1,54 @@
+name: Verify
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: OMWSE
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Lua and Rust checks
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.4
+          rustup component add rustfmt clippy
+      - run: sh scripts/verify.sh
+
+  openmw:
+    name: OpenMW ${{ matrix.channel }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - channel: Loose
+            ref: 6624b6b9355a58d3f6f79a629c9694d904dc1b3c
+          - channel: Strict
+            ref: master
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: OpenMW/openmw
+          ref: ${{ matrix.ref }}
+          path: target/openmw
+          persist-credentials: false
+      - name: Check upstream Lua bindings
+        env:
+          REF: ${{ matrix.ref }}
+        run: |
+          revision=$(git -C target/openmw rev-parse HEAD)
+          echo "OpenMW $revision"
+          if [ "$REF" != master ]; then test "$revision" = "$REF"; fi
+          python3 -B scripts/check_openmw.py target/openmw
