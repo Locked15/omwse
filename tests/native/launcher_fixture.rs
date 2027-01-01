@@ -44,6 +44,11 @@ fn main() {
     assert_eq!(fs::read_to_string(dir.join("session.active")).unwrap(), id);
     let lock = fs::File::create_new(dir.join(format!("{id}.game"))).unwrap();
     lock.try_lock().unwrap();
+    let mailbox = dir.join(format!("transactions-{id}"));
+    fs::create_dir(&mailbox).unwrap();
+    if dir.join("nonempty").exists() {
+        fs::write(mailbox.join("keep"), "retained").unwrap();
+    }
     fs::File::create_new(dir.join(format!("{id}.ready"))).unwrap();
     thread::sleep(Duration::from_millis(400));
     assert_eq!(fs::read_to_string(dir.join("session.active")).unwrap(), id);

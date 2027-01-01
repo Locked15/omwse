@@ -30,6 +30,14 @@ with tempfile.TemporaryDirectory(prefix='OMWSE test ') as folder:
     assert (game / 'finished').read_text() == 'ok'
     assert (game / 'openmw.cfg').read_text() == 'original'
     assert not list(channel.glob('*.game')) and not list(channel.glob('*.ready'))
+    assert not list(channel.glob('transactions-*'))
+    unrelated = channel / 'transactions-unrelated'
+    unrelated.mkdir()
+    (channel / 'nonempty').touch()
+    subprocess.run(argv, cwd=folder, check=True, timeout=8)
+    assert unrelated.is_dir()
+    retained, = channel.glob('transactions-*/keep')
+    assert retained.read_text() == 'retained'
     marker = channel / 'session.active'
     assert not marker.exists()
     marker.write_bytes(b'other')
