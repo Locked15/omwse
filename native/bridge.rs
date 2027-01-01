@@ -64,6 +64,7 @@ pub extern "C" fn omw_release() {
     if let Ok(mut lease) = LEASE.lock() {
         if let Ok(mut state) = BRIDGE.lock() {
             state.pending = None;
+            state.receipt = None;
             if let Some(root) = state.root.take() {
                 let _ = fs::remove_dir(root);
             }
@@ -161,12 +162,14 @@ struct Bridge {
     root: Option<PathBuf>,
     last: u64,
     pending: Option<Pending>,
+    receipt: Option<u64>,
 }
 
 static BRIDGE: Mutex<Bridge> = Mutex::new(Bridge {
     root: None,
     last: 0,
     pending: None,
+    receipt: None,
 });
 
 // Opaque per-request options from an explicitly registered Lua menu. Never a command.
@@ -281,6 +284,20 @@ fn publish(dir: &Path, id: u64, body: &[u8]) -> io::Result<()> {
     result
 }
 
+// A receipt is sent only after the UI has successfully presented a line.
+// An immutable follow-up carries it exactly once, even after a publish retry.
+#[unsafe(no_mangle)]
+pub extern "C" fn omw_presented(ticket: u64) {
+    if let Ok(mut state) = BRIDGE.lock()
+        && state.root.is_some()
+        && state.last == ticket
+        && ticket != 0
+        && state.pending.is_none()
+    {
+        state.receipt = Some(ticket);
+    }
+}
+
 /// Publish a single request. A new request supersedes any previous ticket.
 ///
 /// # Safety
@@ -311,7 +328,9 @@ pub unsafe extern "C" fn omw_request(
     else {
         return 0;
     };
-    if !matches!(kind.as_str(), "ask" | "click" | "preview") {
+    if !matches!(kind.as_str(), "ask" | "click" | "preview" | "rewrite")
+        || (kind == "rewrite" && (count != 0 || state.root.is_none()))
+    {
         return 0;
     }
     let Ok(cwd) = std::env::current_dir() else {
@@ -330,8 +349,17 @@ pub unsafe extern "C" fn omw_request(
     let id = tick.max(next);
     let mut out = format!("{id}\n{kind}\n");
     append_hex(&mut out, &npc);
-    append_hex(&mut out, &query);
-    out.push_str("\n\n");
+    if kind == "rewrite" {
+        let Some(line) = decode(&query).filter(|s| !s.trim().is_empty()) else {
+            return 0;
+        };
+        out.push('\n');
+        append_hex(&mut out, &line);
+        out.push('\n');
+    } else {
+        append_hex(&mut out, &query);
+        out.push_str("\n\n");
+    }
     for i in 0..count {
         let (Some(option), Some(label)) =
             (unsafe { (field(*kinds.add(i), 16), field(*labels.add(i), 2048)) })
@@ -352,6 +380,9 @@ pub unsafe extern "C" fn omw_request(
         return 0;
     };
     if !options.is_empty() {
+        if let Some(id) = state.receipt {
+            out.push_str(&format!("receipt.v1 {id}\n"));
+        }
         out.push_str("options.v1 ");
         out.push_str(&options);
         out.push('\n');
@@ -372,6 +403,7 @@ pub unsafe extern "C" fn omw_request(
         }
         dir
     };
+    state.receipt = None;
     state.last = id;
     state.pending = Some(Pending {
         isolated,
@@ -742,5 +774,50 @@ mod tests {
         assert_eq!(poll(next), -1);
         assert!(!root.join(next.to_string()).exists());
         assert_eq!(text[0], 67);
+        unsafe {
+            assert_eq!(omw_options(b"41".as_ptr(), 2), 1);
+        }
+        let ask = send(c"ask", c"topic");
+        fs::write(
+            root.join(ask.to_string()).join("response.txt"),
+            format!("{ask}\n-1\n41\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            unsafe { omw_poll(ask, &mut index, text.as_mut_ptr().cast(), 4) },
+            1
+        );
+        omw_presented(ask);
+        let rewrite = |msg: &CStr| unsafe {
+            omw_request(
+                c"rewrite".as_ptr(),
+                c"N".as_ptr(),
+                msg.as_ptr(),
+                0,
+                ptr::null(),
+                ptr::null(),
+            )
+        };
+        assert_eq!(rewrite(c"0a"), 0);
+        let id = rewrite(c"4142");
+        assert!(id > ask);
+        let path = root.join(id.to_string());
+        assert_eq!(
+            fs::read_to_string(path.join("request.txt")).unwrap(),
+            format!("{id}\nrewrite\n4e\n\n4142\n\nreceipt.v1 {ask}\noptions.v1 41\n")
+        );
+        fs::write(path.join("response.txt"), format!("{id}\n0\n41\n")).unwrap();
+        assert_eq!(
+            unsafe { omw_poll(id, &mut index, text.as_mut_ptr().cast(), 4) },
+            -1
+        );
+        omw_presented(ask);
+        let new_id = send(c"ask", c"topic");
+        assert!(
+            !fs::read_to_string(root.join(new_id.to_string()).join("request.txt"))
+                .unwrap()
+                .contains("receipt.v1")
+        );
+        omw_cancel(new_id);
     }
 }
