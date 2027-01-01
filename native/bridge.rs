@@ -430,7 +430,36 @@ fn busy(err: &io::Error) -> bool {
     ) || (cfg!(windows) && matches!(err.raw_os_error(), Some(32 | 33)))
 }
 
-fn read(p: &Pending) -> Result<Option<(i32, String)>, ()> {
+type Reply = (i32, String, String);
+
+// Only the adapter's isolated answer to an explicit submission may include a
+// bounded result event. The mod must independently verify game preconditions.
+fn result_frame(p: &Pending, body: &str) -> Result<Option<Reply>, ()> {
+    if let Some((base, tail)) = body.split_once("\nresult.v1 ") {
+        if !p.isolated || p.selectable == 0 {
+            return Err(());
+        }
+        let payload = tail.strip_suffix('\n').ok_or(())?;
+        if payload.is_empty()
+            || payload.len() > 136
+            || !payload
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'_' | b'-'))
+        {
+            return Err(());
+        }
+        let Some((index, text)) = parse(p, &format!("{base}\n"))? else {
+            return Ok(None);
+        };
+        if index != -1 || text.is_empty() {
+            return Err(());
+        }
+        return Ok(Some((index, text, format!("{} {payload}", p.id))));
+    }
+    Ok(parse(p, body)?.map(|(i, t)| (i, t, String::new())))
+}
+
+fn read(p: &Pending) -> Result<Option<Reply>, ()> {
     if !directory(&p.dir) || (p.isolated && !p.dir.parent().is_some_and(directory)) {
         return Err(());
     }
@@ -443,7 +472,7 @@ fn read(p: &Pending) -> Result<Option<(i32, String)>, ()> {
     let mut data = String::new();
     match File::open(path).and_then(|f| f.take(MAX_RESPONSE + 1).read_to_string(&mut data)) {
         Err(err) if busy(&err) => Ok(None),
-        Ok(n) if n as u64 <= MAX_RESPONSE => parse(p, &data),
+        Ok(n) if n as u64 <= MAX_RESPONSE => result_frame(p, &data),
         _ => Err(()),
     }
 }
@@ -460,6 +489,22 @@ pub unsafe extern "C" fn omw_poll(
     text: *mut c_char,
     capacity: usize,
 ) -> i32 {
+    // SAFETY: v1 callers never receive or apply result events.
+    unsafe { omw_poll_v2(ticket, index, text, capacity, std::ptr::null_mut(), 0) }
+}
+
+/// # Safety
+/// As for omw_poll, plus a disjoint buffer of result_capacity bytes for the
+/// event including its terminator. A null result refuses any event.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn omw_poll_v2(
+    ticket: u64,
+    index: *mut i32,
+    text: *mut c_char,
+    capacity: usize,
+    event: *mut c_char,
+    result_capacity: usize,
+) -> i32 {
     let Ok(mut state) = BRIDGE.lock() else {
         return -1;
     };
@@ -475,16 +520,22 @@ pub unsafe extern "C" fn omw_poll(
         return 0;
     }
     state.pending = None;
-    let Ok(Some((selected, value))) = result else {
+    let Ok(Some((selected, value, payload))) = result else {
         return -1;
     };
-    if value.len() >= capacity {
+    if value.len() >= capacity
+        || (!payload.is_empty() && (event.is_null() || payload.len() >= result_capacity))
+    {
         return -1;
     }
     // SAFETY: destination lengths are checked above. The source is owned here.
     unsafe {
         ptr::copy_nonoverlapping(value.as_ptr(), text.cast::<u8>(), value.len());
         *text.add(value.len()) = 0;
+        if !event.is_null() && result_capacity > 0 {
+            ptr::copy_nonoverlapping(payload.as_ptr(), event.cast::<u8>(), payload.len());
+            *event.add(payload.len()) = 0;
+        }
         *index = selected;
     }
     1
@@ -533,6 +584,38 @@ mod tests {
         assert!(decode(&"61".repeat(2049)).is_none());
         p.selectable = 0;
         assert!(parse(&p, "42\n0\n41\n").is_err());
+    }
+
+    #[test]
+    fn only_a_current_isolated_ask_can_emit_a_result() {
+        let mut p = Pending {
+            dir: PathBuf::new(),
+            id: 77,
+            isolated: true,
+            selectable: 1,
+        };
+        let good = "77\n-1\n41\nresult.v1 example 4 90 40\n";
+        assert_eq!(
+            result_frame(&p, good),
+            Ok(Some((-1, "A".to_owned(), "77 example 4 90 40".to_owned())))
+        );
+        for bad in [
+            good.replace("-1", "0"),
+            good.replace("41", ""),
+            good.replace("4 90", "4\n90"),
+            good.replace("example", "#text"),
+            format!("{good}more\n"),
+        ] {
+            assert!(result_frame(&p, &bad).is_err());
+        }
+        p.id = 78;
+        assert_eq!(result_frame(&p, good), Ok(None));
+        p.id = 77;
+        p.selectable = 0;
+        assert!(result_frame(&p, good).is_err());
+        p.selectable = 1;
+        p.isolated = false;
+        assert!(result_frame(&p, good).is_err());
     }
 
     #[test]

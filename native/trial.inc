@@ -34,6 +34,7 @@
             poor=std::filesystem::is_regular_file("OMWSE/poor.flag");
             if (followup=="@settings") return move(20,"settings");
             if (followup=="@persuade") return move(30,"persuade");
+            if (followup=="@ask") return move(50,"ask");
             if (followup=="@draft") return move(40,"draft");
             move(1,"armed");
         } else if (stage==20) {
@@ -83,6 +84,20 @@
             live.field->setOnlyText(question);
             move(31,"provoke");
             live.field->eventEditSelectAccept(live.field);
+        } else if (stage==50 || stage==51 || stage==52) {
+            if (!live.field || live.actor!=carrier || ticket) return;
+            if (stage==50) {
+                live.field->setOnlyText(question);
+                move(51,"ask_submit");
+                live.field->eventEditSelectAccept(live.field);
+            } else if (stage==51 && answerVisible) {
+                move(52,"answer_visible");
+            } else if (stage==52) {
+                auto* bye=child(live.window,"ByeButton");
+                if (!usable(bye)) return;
+                move(-1,"goodbye");
+                bye->eventMouseButtonClick(bye);
+            }
         } else if (stage==40 || stage==41) {
             if (!live.field || live.actor!=carrier) return;
             if (stage==40) {
