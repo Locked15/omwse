@@ -1,6 +1,9 @@
 // Built only into the explicit acceptance fixture. Never ship this with a mod.
     int stage=0;
-    bool topicDispatched=false;
+    bool topicDispatched=false, expectRewrite=false;
+    size_t turn=0;
+    std::string sceneId;
+    std::vector<std::string> markers;
     bool poor=false;
     Clock::time_point changed=Clock::now();
     std::string price,question,carrier,followup,previous;
@@ -36,7 +39,19 @@
             poor=std::filesystem::is_regular_file("OMWSE/poor.flag");
             if (followup=="@settings") return move(20,"settings");
             if (followup=="@persuade") return move(30,"persuade");
-            if (followup=="@topic") {
+            if (followup=="@walk" && carrier=="@scene") {
+                std::string marker;
+                while (markers.size()<16 && std::getline(config,marker) && !marker.empty()) {
+                    if (marker.size()>24 || marker.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")!=std::string::npos
+                        || std::find(markers.begin(),markers.end(),marker)!=markers.end()) return move(-1,"disabled");
+                    markers.push_back(marker);
+                }
+                if (markers.empty() || !std::getline(config,followup) || followup.empty()
+                    || question.find("{}")==std::string::npos) return move(-1,"disabled");
+                return move(70,"walk");
+            }
+            if (followup=="@topic" || followup=="@rewrite") {
+                expectRewrite=followup=="@rewrite";
                 if (!std::getline(config,followup) || followup.empty()) return move(-1,"disabled");
                 return move(60,"topic_pair");
             }
@@ -95,9 +110,49 @@
             live.field->setOnlyText(question);
             move(31,"provoke");
             live.field->eventEditSelectAccept(live.field);
+        } else if (stage>=70 && stage<=75) {
+            if (stage==75) {
+                if (!live.field) move(turn<markers.size() ? 70 : -1,"walk_closed");
+                return;
+            }
+            if (!live.field || ticket || !queuedKind.empty() || now<firstInput) return;
+            auto current=lineContext().scene;
+            if (stage==70) {
+                if (current.empty() || current==sceneId) return;
+                sceneId=current;
+                carrier=live.actor;
+            }
+            if (live.actor!=carrier || current!=sceneId) return move(-1,"walk_changed");
+            if (stage==70 || stage==72) {
+                auto input=stage==70 ? question : followup;
+                if (stage==70) input.replace(input.find("{}"),2,markers[turn]);
+                live.field->setOnlyText(input);
+                live.field->eventEditTextChange(live.field);
+                answerVisible=false;
+                move(stage+1,"walk_submit");
+                live.field->eventEditSelectAccept(live.field);
+                return;
+            }
+            if (!answerVisible || live.hint->getOnlyText().empty()) return;
+            if (stage==71 || stage==73) {
+                std::string text=live.hint->getOnlyText().asUTF8();
+                for (size_t i=0;i<turn;++i)
+                    if (text.find(markers[i])!=std::string::npos) trace("trial walk_other_marker");
+                if (stage==73 && text.find(markers[turn])!=std::string::npos) trace("trial walk_recalled");
+                return move(stage+1,"walk_answer");
+            }
+            auto* bye=child(live.window,"ByeButton");
+            if (!usable(bye)) return;
+            ++turn;
+            move(75,"walk_goodbye");
+            bye->eventMouseButtonClick(bye);
         } else if (stage==60 || stage==61) {
             if (!live.field || live.actor!=carrier || ticket || !queuedKind.empty()) return;
-            if (stage==61 && (!topicDispatched || answerVisible || !live.field->getOnlyText().empty())) return;
+            if (stage==61 && (!topicDispatched || answerVisible!=expectRewrite || !live.field->getOnlyText().empty())) return;
+            if (stage==61 && expectRewrite) {
+                trace("trial rewrite_visible");
+                answerVisible=false;
+            }
             const bool first=stage==60;
             live.field->setOnlyText(first ? question : followup);
             live.field->eventEditTextChange(live.field);

@@ -29,6 +29,7 @@
 extern "C" int32_t omw_active();
 extern "C" int32_t omw_options(const char*, size_t);
 extern "C" void omw_release();
+extern "C" void omw_presented(uint64_t);
 extern "C" void omw_cancel(uint64_t);
 extern "C" uint64_t omw_request(const char*, const char*, const char*, size_t, const char* const*, const char* const*);
 extern "C" int32_t omw_poll_v2(uint64_t, int32_t*, char*, size_t, char*, size_t);
@@ -123,6 +124,31 @@ EditBox* receiver() {
     }
     return result;
 }
+// The optional player script identifies a single active dialogue. Only a
+// changed line following a native topic dispatch is eligible for rewriting.
+struct Line {
+    std::string scene, serial, hex;
+};
+Line lineContext() {
+    const std::string prefix="OMWSE_Dialogue_Context_v1_";
+    auto roots=Gui::getInstance().getEnumerator();
+    Line result;
+    while (roots.next()) {
+        auto* w=roots.current();
+        const auto& name=w->getName();
+        if (!name.starts_with(prefix)) continue;
+        if (w->getVisible() || !result.scene.empty() || name.size()>prefix.size()+4140) return {};
+        const auto a=name.find('_',prefix.size());
+        if (a==std::string::npos) return {};
+        const auto b=name.find('_',a+1);
+        if (b==std::string::npos) return {};
+        result={name.substr(prefix.size(),a-prefix.size()),name.substr(a+1,b-a-1),name.substr(b+1)};
+        for (const auto* n:{&result.scene,&result.serial})
+            if (n->empty() || n->size()>20 || n->find_first_not_of("0123456789")!=std::string::npos)
+                return {};
+    }
+    return result;
+}
 struct View {
     EditBox* endpoint=nullptr;
     Window* window=nullptr;
@@ -137,6 +163,27 @@ struct View {
 };
 class Extension final {
     View live;
+    Line expected;
+    EditBox* expectedEndpoint=nullptr;
+    Clock::time_point lineDeadline{};
+    void readLine() {
+        if (expected.scene.empty()) return;
+        auto line=lineContext();
+        if (!live.field || !live.endpoint || live.endpoint!=expectedEndpoint || !enabled
+            || ticket || !queuedKind.empty() || !live.field->getOnlyText().empty()
+            || Clock::now()>lineDeadline || line.scene!=expected.scene) {
+            expected={};
+            return;
+        }
+        if (line.serial==expected.serial || Clock::now()<firstInput) return;
+        expected={};
+        if (line.hex.empty() || snapshot()!=live) return;
+        kind="rewrite";
+        ticket=omw_request(kind.c_str(),live.actor.c_str(),line.hex.c_str(),0,nullptr,nullptr);
+        sent=Clock::now();
+        nextPoll=sent+25ms;
+        if (ticket) trace("sent rewrite");
+    }
     uint64_t ticket=0;
     void cancelTicket() {
         if (ticket) omw_cancel(ticket);
@@ -167,6 +214,7 @@ class Extension final {
         queuedText.clear();
     }
     void deactivate(bool permanent=true) {
+        expected={};
         disabled=permanent;
         clear();
         // Reacquire widgets, including hidden windows. The old list may be gone.
@@ -294,6 +342,7 @@ class Extension final {
     }
     void request(const std::string& operation,const std::string& input) {
         if (live.items.empty() || input.empty()) return;
+        expected={};
         // The player script reports the current participant on the next MENU
         // update. Capture fast input, but start no job on a previous profile.
         if (Clock::now()<firstInput) {
@@ -390,6 +439,7 @@ class Extension final {
         std::array<char,2049> text{};
         int32_t index=-1;
         std::array<char,161> message{};
+        const auto polled=ticket;
         auto status=omw_poll_v2(ticket,&index,text.data(),text.size(),message.data(),message.size());
         if (!status && Clock::now()-sent<6s) return;
         cancelTicket();
@@ -404,6 +454,13 @@ class Extension final {
             if (!answerVisible) live.hint->setOnlyText(prepared);
         } else if (kind=="click") {
             insert(text.data());
+        } else if (kind=="rewrite") {
+            if (index==-1 && text[0] && !message[0] && snapshot()==live && sessionActive()) {
+                live.hint->setOnlyText(text.data());
+                live.hint->setTextCursor(0);
+                answerVisible=true;
+                trace("rewrite_displayed");
+            }
         } else if (kind=="ask") {
             if (index<0) {
                 if (!text[0]) { restoreQuestion(); return; }
@@ -423,6 +480,7 @@ class Extension final {
                 live.hint->setOnlyText(text.data());
                 live.hint->setTextCursor(0);
                 answerVisible=true;
+                if (live.endpoint && !lineContext().scene.empty()) omw_presented(polled);
                 trace("answer_displayed");
                 return;
             }
@@ -435,6 +493,11 @@ class Extension final {
             if (stage==61 && selected.kind=="topic") topicDispatched=true;
 #endif
             clear();
+            if (selected.kind=="topic") {
+                expected=lineContext();
+                expectedEndpoint=receiver();
+                lineDeadline=Clock::now()+1500ms;
+            }
             // The original list handler performs service refusals and topic scripts.
             selected.button->eventMouseButtonClick(selected.button);
         }
@@ -490,6 +553,7 @@ class Extension final {
                     trace("dialogue options="+std::to_string(live.items.size()));
                 }
             }
+            readLine();
             if (live.field && !queuedKind.empty() && Clock::now()>=firstInput) {
                 auto operation=queuedKind;
                 auto input=queuedText;
