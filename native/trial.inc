@@ -136,9 +136,9 @@
                 live.field->eventEditSelectAccept(live.field);
                 return;
             }
-            if (!answerVisible || live.hint->getOnlyText().empty()) return;
+            if (!answerVisible || lastAnswer.empty()) return;
             if (stage==71 || stage==73) {
-                std::string text=live.hint->getOnlyText().asUTF8();
+                std::string text=lastAnswer;
                 if (branches) {
                     if (auto* capture=receiver("Harness_Chronicle_Shot")) {
                         capture->setOnlyText(std::to_string(turn*2+(stage==71 ? 1 : 2)));
@@ -247,6 +247,8 @@
             if (stage==1) {
                 focus(hit);
                 if (!prepared.empty()) {
+                    if (live.field->getOnlyText().asUTF8()!=prepared || !previewDraft)
+                        return move(-1,"preview_missing");
                     move(2,"hover_verified");
                     hit->eventMouseButtonClick(hit);
                 }
@@ -271,7 +273,7 @@
                 move(11,"second");
                 live.field->eventEditSelectAccept(live.field);
             } else if (stage==11 && !ticket) {
-                previous=live.hint->getOnlyText().asUTF8();
+                previous=lastAnswer;
                 if (previous.empty() || !answerVisible) return move(-1,"second_missing");
                 live.field->setOnlyText(question);
                 live.field->eventEditTextChange(live.field);
@@ -280,8 +282,7 @@
                 move(12,"refresh");
             } else if (stage==12) {
                 focus(hit);
-                if (prepared.empty()) return;
-                if (live.hint->getOnlyText().asUTF8()!=previous ||
+                if (lastAnswer!=previous ||
                     live.field->getOnlyText().asUTF8()!=question)
                     return move(-1,"text_lost");
                 move(13,"retained");

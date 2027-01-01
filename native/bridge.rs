@@ -313,6 +313,47 @@ pub unsafe extern "C" fn omw_request(
     kinds: *const *const c_char,
     labels: *const *const c_char,
 ) -> u64 {
+    // SAFETY: same bounded strings and option arrays as this entry point.
+    unsafe { request(kind, npc, query, count, kinds, labels, None) }
+}
+
+/// Carry the edited question separately from the already selected engine line.
+/// No selectable actions are accepted for a rewrite.
+///
+/// # Safety
+/// All three arguments must be readable NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn omw_rewrite(
+    npc: *const c_char,
+    question: *const c_char,
+    line_hex: *const c_char,
+) -> u64 {
+    // SAFETY: the caller keeps the three strings alive for this call.
+    let Some(question) = (unsafe { field(question, 4096) }) else {
+        return 0;
+    };
+    unsafe {
+        request(
+            c"rewrite".as_ptr(),
+            npc,
+            line_hex,
+            0,
+            ptr::null(),
+            ptr::null(),
+            Some(question),
+        )
+    }
+}
+
+unsafe fn request(
+    kind: *const c_char,
+    npc: *const c_char,
+    query: *const c_char,
+    count: usize,
+    kinds: *const *const c_char,
+    labels: *const *const c_char,
+    question: Option<String>,
+) -> u64 {
     let Ok(mut state) = BRIDGE.lock() else {
         return 0;
     };
@@ -356,7 +397,7 @@ pub unsafe extern "C" fn omw_request(
         let Some(line) = decode(&query).filter(|s| !s.trim().is_empty()) else {
             return 0;
         };
-        out.push('\n');
+        append_hex(&mut out, question.as_deref().unwrap_or(""));
         append_hex(&mut out, &line);
         out.push('\n');
     } else {
@@ -840,6 +881,16 @@ mod tests {
                 .contains("receipt.v1")
         );
         omw_cancel(new_id);
+        let rewrite =
+            |q: &CStr| unsafe { omw_rewrite(c"N".as_ptr(), q.as_ptr(), c"4142".as_ptr()) };
+        assert_eq!(rewrite(c""), 0);
+        let asked = rewrite(c"Q?");
+        let dir = root.join(asked.to_string());
+        assert_eq!(
+            fs::read_to_string(dir.join("request.txt")).unwrap(),
+            format!("{asked}\nrewrite\n4e\n513f\n4142\n\noptions.v1 41\n")
+        );
+        omw_cancel(asked);
         assert_eq!(send(c"field", c"barter"), 0);
         let id = unsafe {
             omw_request(
