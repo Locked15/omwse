@@ -15,6 +15,11 @@
 #include <memory>
 #include <MyGUI_ScrollView.h>
 #include <MyGUI_Window.h>
+#include <MyGUI_RenderManager.h>
+#include <MyGUI_ISubWidget.h>
+#include <MyGUI_TextureUtility.h>
+#include <MyGUI_VertexData.h>
+#include "ink.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -35,6 +40,11 @@ extern "C" void omw_cancel(uint64_t);
 extern "C" uint64_t omw_rewrite(const char*, const char*, const char*);
 extern "C" uint64_t omw_request(const char*, const char*, const char*, size_t, const char* const*, const char* const*);
 extern "C" int32_t omw_poll_v2(uint64_t, int32_t*, char*, size_t, char*, size_t);
+
+#ifdef OMWSE_TEST
+namespace { void trace(const std::string&); }
+#endif
+#include "ink.inc"
 
 namespace {
 using namespace MyGUI;
@@ -244,6 +254,7 @@ class Extension final {
         queuedText.clear();
     }
     void deactivate(bool permanent=true) {
+        omwse::pageStyle("",false,false,nullptr);
         expected={};
         disabled=permanent;
         editorReset();
@@ -516,6 +527,7 @@ class Extension final {
             auto selected=live.items[index];
             if (std::count_if(live.items.begin(),live.items.end(),[&](const Item& i){
                 return i.label==selected.label;})!=1 || !usable(selected.button)) { restoreQuestion(); return; }
+            if (selected.kind=="topic") omwse::rememberRow(omwse::ink::Role::heading,selected.label);
             trace("dispatch "+selected.kind);
 #ifdef OMWSE_TEST
             if ((stage==61 || stage==83 || stage==85) && selected.kind=="topic") topicDispatched=true;
@@ -555,6 +567,15 @@ class Extension final {
             }
             if (!enabled) return;
             auto v=snapshot();
+            auto* window=v.window ? v.window : windowFor("TopicsList");
+            auto* history=child(window,"History",3);
+            auto scene=history ? lineContext().scene : std::string{};
+            auto styleId=marker("OMWSE_Style_v1_",64);
+            const auto prefix="OMWSE_Style_v1_"+scene+"_";
+            bool styled=styleId.starts_with(prefix) && styleId.size()==prefix.size()+2
+                && styleId.find_first_not_of("01",prefix.size())==std::string::npos;
+            omwse::pageStyle(styled ? scene : std::string{},styled && styleId[prefix.size()]=='1',
+                styled && styleId.back()=='1',history ? history->getParent() : nullptr);
             // The first player widget arrives one frame after the dialogue.
             // A queued keystroke has not created a transaction yet. Keep it
             // only when the endpoint is the sole addition to this exact view.
@@ -622,6 +643,7 @@ public:
         trace("initialized");
     }
     void shutdown() {
+        omwse::pageStyle("",false,false,nullptr);
         Gui::getInstance().eventFrameStart-=newDelegate(this,&Extension::frame);
         clear();
         trace("shutdown");

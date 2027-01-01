@@ -23,6 +23,7 @@
         const auto question=role=="r" ? sourceTicket : id;
         const std::string wire=role+" "+std::to_string(id)+" "+std::to_string(question)+" "+encodeLine(text);
         waiting={id,line.scene,role,text,out,Clock::now()+1500ms};
+        omwse::rememberRow(role=="q" ? omwse::ink::Role::player : omwse::ink::Role::speaker,text);
         out->setOnlyText(wire);
         out->eventEditTextChange(out);
         return true;
