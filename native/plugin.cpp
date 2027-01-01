@@ -518,7 +518,7 @@ class Extension final {
                 return i.label==selected.label;})!=1 || !usable(selected.button)) { restoreQuestion(); return; }
             trace("dispatch "+selected.kind);
 #ifdef OMWSE_TEST
-            if (stage==61 && selected.kind=="topic") topicDispatched=true;
+            if ((stage==61 || stage==83 || stage==85) && selected.kind=="topic") topicDispatched=true;
 #endif
             auto question=std::move(submitted);
             clear();
@@ -606,6 +606,7 @@ class Extension final {
             }
 #ifdef OMWSE_TEST
             trial();
+            if (stage<0 && live.field) focus(InputManager::getInstance().getMouseFocusWidget());
 #else
             if (live.field) focus(InputManager::getInstance().getMouseFocusWidget());
 #endif

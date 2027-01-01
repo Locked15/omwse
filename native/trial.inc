@@ -19,6 +19,13 @@
             if (auto* action=findAction(w->getChildAt(i),depth-1)) return action;
         return nullptr;
     }
+    Clock::time_point inspectionEnd{};
+    void notifyObserver(const std::string& value) {
+        if (auto* capture=receiver("OMWSE_Inspect_v1")) {
+            capture->setOnlyText(value);
+            capture->eventEditTextChange(capture);
+        }
+    }
     int attempts=0;
     void trial() {
         auto now=Clock::now();
@@ -37,6 +44,12 @@
                 || carrier.empty() || question.empty()) return move(-1,"disabled");
             std::getline(config,followup);
             poor=std::filesystem::is_regular_file("OMWSE/poor.flag");
+            if (followup=="@inspect") {
+                if (carrier!="@scene" || !std::getline(config,followup) || followup.empty())
+                    return move(-1,"disabled");
+                inspectionEnd=now+45s;
+                return move(80,"inspect");
+            }
             if (followup=="@settings") return move(20,"settings");
             if (followup=="@persuade") return move(30,"persuade");
             if ((followup=="@walk" || followup=="@branch") && carrier=="@scene") {
@@ -65,6 +78,69 @@
             }
             if (followup=="@draft") return move(40,"draft");
             move(1,"armed");
+        } else if (stage>=80 && stage<=87) {
+            // One fresh fixture scene, no automatic reopening, no auto-quit.
+            if (now>inspectionEnd || (stage!=80 && (!live.field || live.actor!=carrier
+                    || lineContext().scene!=sceneId))) {
+                notifyObserver("stop");
+                return move(-1,"inspect_aborted");
+            }
+            if (!live.field || !live.endpoint || ticket || now<firstInput || !queuedKind.empty()) return;
+            if (stage==80) {
+                if (!receiver("OMWSE_Inspect_v1") || lineContext().scene.empty()) return;
+                const Item* chosen=nullptr;
+                for (const auto& item:live.items) {
+                    if (item.kind!="topic" || !usable(item.capture)) continue;
+                    if (!chosen || item.label==question) chosen=&item;
+                }
+                if (!chosen) return;
+                question=chosen->label;
+                carrier=live.actor;
+                sceneId=lineContext().scene;
+                focus(chosen->capture);
+                return move(81,"inspect_topic");
+            }
+            if (stage==81) {
+                for (const auto& item:live.items) {
+                    if (item.label!=question || item.kind!="topic" || !usable(item.capture)) continue;
+                    focus(item.capture);
+                    if (prepared.empty()) return;
+                    if (!previewDraft || live.field->getOnlyText().asUTF8()!=prepared)
+                        return move(-1,"inspect_missing_preview");
+                    previous=prepared;
+                    item.capture->eventMouseButtonClick(item.capture);
+                    return move(82,"inspect_pinned");
+                }
+            } else if (stage==82 || stage==84) {
+                if (stage==82 && (previewDraft || live.field->getOnlyText().asUTF8()!=previous))
+                    return move(-1,"inspect_modified");
+                if (stage==84) {
+                    if (now-changed<1600ms || !live.field->getOnlyText().empty()) return;
+                    live.field->setOnlyText(previous);
+                }
+                live.field->eventEditTextChange(live.field);
+                topicDispatched=false;
+                move(stage+1,stage==82?"inspect_on":"inspect_off");
+                live.field->eventEditSelectAccept(live.field);
+            } else if (stage==83 || stage==85) {
+                if (!topicDispatched || !expected.scene.empty() || now-changed<2200ms) return;
+                trace(answerVisible ? "trial inspect_rewrite" : "trial inspect_base");
+                if (stage==85 && answerVisible) {
+                    notifyObserver("stop");
+                    return move(-1,"inspect_unexpected_rewrite");
+                }
+                notifyObserver(stage==83?"off":"on");
+                move(stage+1,"inspect_switch");
+            } else if (stage==86) {
+                if (now-changed<1600ms || !live.field->getOnlyText().empty()) return;
+                live.field->setOnlyText(followup);
+                live.field->eventEditTextChange(live.field);
+                move(87,"inspect_followup");
+                live.field->eventEditSelectAccept(live.field);
+            } else if (stage==87 && answerVisible) {
+                notifyObserver("stop");
+                move(-1,"inspect_handoff");
+            }
         } else if (stage==20) {
             auto roots=Gui::getInstance().getEnumerator();
             while (roots.next()) {
