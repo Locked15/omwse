@@ -31,7 +31,7 @@ extern "C" int32_t omw_options(const char*, size_t);
 extern "C" void omw_release();
 extern "C" void omw_cancel(uint64_t);
 extern "C" uint64_t omw_request(const char*, const char*, const char*, size_t, const char* const*, const char* const*);
-extern "C" int32_t omw_poll(uint64_t, int32_t*, char*, size_t);
+extern "C" int32_t omw_poll_v2(uint64_t, int32_t*, char*, size_t, char*, size_t);
 
 namespace {
 using namespace MyGUI;
@@ -104,7 +104,27 @@ struct Item {
     Widget* capture;
     bool operator==(const Item&) const = default;
 };
+EditBox* receiver() {
+    auto roots=Gui::getInstance().getEnumerator();
+    EditBox* result=nullptr;
+    while (roots.next()) {
+        auto* w=roots.current();
+        if (w->getName()!="OMWSE_Dialogue_Result_v1") continue;
+        // LuaTextEdit also has WidgetExtension's content container. Its
+        // private editor can change order when the layout is updated.
+        if (result || w->getTypeName()!="LuaTextEdit" || w->getVisible()) return nullptr;
+        for (size_t i=0;i<w->getChildCount();++i) {
+            if (auto* editor=w->getChildAt(i)->castType<EditBox>(false)) {
+                if (result) return nullptr;
+                result=editor;
+            }
+        }
+        if (!result) return nullptr;
+    }
+    return result;
+}
 struct View {
+    EditBox* endpoint=nullptr;
     Window* window=nullptr;
     EditBox* field=nullptr;
     EditBox* hint=nullptr;
@@ -250,6 +270,7 @@ class Extension final {
         if (!usable(list)) return {};
         auto* view=listView(list);
         if (!view || !usable(view) || !attach(v)) return {};
+        v.endpoint=receiver();
         v.actor=v.window->getCaption().asUTF8();
         if (v.actor.empty()) return {};
         const auto prefix=list->getName()+"_item_";
@@ -368,7 +389,8 @@ class Extension final {
         nextPoll=Clock::now()+30ms;
         std::array<char,2049> text{};
         int32_t index=-1;
-        auto status=omw_poll(ticket,&index,text.data(),text.size());
+        std::array<char,161> message{};
+        auto status=omw_poll_v2(ticket,&index,text.data(),text.size(),message.data(),message.size());
         if (!status && Clock::now()-sent<6s) return;
         cancelTicket();
         if (status!=1) {
@@ -385,6 +407,18 @@ class Extension final {
         } else if (kind=="ask") {
             if (index<0) {
                 if (!text[0]) { restoreQuestion(); return; }
+                if (message[0]) {
+                    if (!live.endpoint || !sessionActive() || snapshot()!=live) {
+                        trace("result_rejected");
+                        restoreQuestion();
+                        return;
+                    }
+                    auto* endpoint=live.endpoint;
+                    endpoint->setOnlyText(message.data());
+                    endpoint->eventEditTextChange(endpoint);
+                    trace("result_sent");
+                    if (snapshot()!=live) return;
+                }
                 submitted.clear();
                 live.hint->setOnlyText(text.data());
                 live.hint->setTextCursor(0);
@@ -424,6 +458,12 @@ class Extension final {
             }
             if (!enabled) return;
             auto v=snapshot();
+            // The first player widget arrives one frame after the dialogue.
+            // A queued keystroke has not created a transaction yet. Keep it
+            // only when the endpoint is the sole addition to this exact view.
+            if (!ticket && !live.endpoint && v.endpoint && v.sameConversation(live)
+                && v.items==live.items)
+                live.endpoint=v.endpoint;
             if (v!=live) {
                 const bool refresh=v.sameConversation(live);
                 if (!refresh) clear();
