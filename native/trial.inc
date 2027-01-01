@@ -1,5 +1,6 @@
 // Built only into the explicit acceptance fixture. Never ship this with a mod.
     int stage=0;
+    bool topicDispatched=false;
     bool poor=false;
     Clock::time_point changed=Clock::now();
     std::string price,question,carrier,followup,previous;
@@ -35,6 +36,10 @@
             poor=std::filesystem::is_regular_file("OMWSE/poor.flag");
             if (followup=="@settings") return move(20,"settings");
             if (followup=="@persuade") return move(30,"persuade");
+            if (followup=="@topic") {
+                if (!std::getline(config,followup) || followup.empty()) return move(-1,"disabled");
+                return move(60,"topic_pair");
+            }
             if (followup=="@ask") {
                 std::string line;
                 while (steps.size()<7 && std::getline(config,line) && !line.empty())
@@ -89,6 +94,14 @@
                 return move(-1,"no_persuasion");
             live.field->setOnlyText(question);
             move(31,"provoke");
+            live.field->eventEditSelectAccept(live.field);
+        } else if (stage==60 || stage==61) {
+            if (!live.field || live.actor!=carrier || ticket || !queuedKind.empty()) return;
+            if (stage==61 && (!topicDispatched || answerVisible || !live.field->getOnlyText().empty())) return;
+            const bool first=stage==60;
+            live.field->setOnlyText(first ? question : followup);
+            live.field->eventEditTextChange(live.field);
+            move(first ? 61 : 51,first ? "topic_submit" : "after_topic");
             live.field->eventEditSelectAccept(live.field);
         } else if (stage==50 || stage==51 || stage==52) {
             if (!live.field || live.actor!=carrier || ticket) return;

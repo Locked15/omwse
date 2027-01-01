@@ -431,6 +431,9 @@ class Extension final {
             if (std::count_if(live.items.begin(),live.items.end(),[&](const Item& i){
                 return i.label==selected.label;})!=1 || !usable(selected.button)) { restoreQuestion(); return; }
             trace("dispatch "+selected.kind);
+#ifdef OMWSE_TEST
+            if (stage==61 && selected.kind=="topic") topicDispatched=true;
+#endif
             clear();
             // The original list handler performs service refusals and topic scripts.
             selected.button->eventMouseButtonClick(selected.button);
