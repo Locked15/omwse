@@ -179,7 +179,7 @@ static OPTIONS_HEX: Mutex<String> = Mutex::new(String::new());
 /// Caller supplies a readable byte slice of the supplied length.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn omw_options(data: *const u8, len: usize) -> i32 {
-    if data.is_null() || len > 8192 || !len.is_multiple_of(2) {
+    if data.is_null() || len > 32000 || !len.is_multiple_of(2) {
         return 0;
     }
     let bytes = unsafe { slice::from_raw_parts(data, len) };
@@ -775,6 +775,10 @@ mod tests {
         assert!(!root.join(next.to_string()).exists());
         assert_eq!(text[0], 67);
         unsafe {
+            let context = vec![b'a'; 32002];
+            assert_eq!(omw_options(context.as_ptr(), 32000), 1);
+            assert_eq!(omw_options(context.as_ptr(), 32002), 0);
+            assert_eq!(omw_options(context.as_ptr(), 31999), 0);
             assert_eq!(omw_options(b"41".as_ptr(), 2), 1);
         }
         let ask = send(c"ask", c"topic");

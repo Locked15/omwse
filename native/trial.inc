@@ -4,7 +4,7 @@
     size_t turn=0;
     std::string sceneId;
     std::vector<std::string> markers;
-    bool poor=false;
+    bool poor=false, branches=false;
     Clock::time_point changed=Clock::now();
     std::string price,question,carrier,followup,previous;
     std::vector<std::string> steps;
@@ -39,7 +39,8 @@
             poor=std::filesystem::is_regular_file("OMWSE/poor.flag");
             if (followup=="@settings") return move(20,"settings");
             if (followup=="@persuade") return move(30,"persuade");
-            if (followup=="@walk" && carrier=="@scene") {
+            if ((followup=="@walk" || followup=="@branch") && carrier=="@scene") {
+                branches=followup=="@branch";
                 std::string marker;
                 while (markers.size()<16 && std::getline(config,marker) && !marker.empty()) {
                     if (marker.size()>24 || marker.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")!=std::string::npos
@@ -48,7 +49,8 @@
                 }
                 if (markers.empty() || !std::getline(config,followup) || followup.empty()
                     || question.find("{}")==std::string::npos) return move(-1,"disabled");
-                return move(70,"walk");
+                if (branches && markers.size()!=4) return move(-1,"disabled");
+                return move(70,branches ? "branch" : "walk");
             }
             if (followup=="@topic" || followup=="@rewrite") {
                 expectRewrite=followup=="@rewrite";
@@ -124,8 +126,9 @@
             }
             if (live.actor!=carrier || current!=sceneId) return move(-1,"walk_changed");
             if (stage==70 || stage==72) {
-                auto input=stage==70 ? question : followup;
-                if (stage==70) input.replace(input.find("{}"),2,markers[turn]);
+                const bool introduce=stage==70 ? (!branches || turn==0) : (branches && turn!=0);
+                auto input=introduce ? question : followup;
+                if (introduce) input.replace(input.find("{}"),2,markers[turn]);
                 live.field->setOnlyText(input);
                 live.field->eventEditTextChange(live.field);
                 answerVisible=false;
@@ -136,9 +139,23 @@
             if (!answerVisible || live.hint->getOnlyText().empty()) return;
             if (stage==71 || stage==73) {
                 std::string text=live.hint->getOnlyText().asUTF8();
-                for (size_t i=0;i<turn;++i)
-                    if (text.find(markers[i])!=std::string::npos) trace("trial walk_other_marker");
-                if (stage==73 && text.find(markers[turn])!=std::string::npos) trace("trial walk_recalled");
+                if (branches) {
+                    if (auto* capture=receiver("Harness_Chronicle_Shot")) {
+                        capture->setOnlyText(std::to_string(turn*2+(stage==71 ? 1 : 2)));
+                        capture->eventEditTextChange(capture);
+                    }
+                    if ((stage==71 && turn!=0) || (stage==73 && turn==0)) {
+                        const bool known=text.find(markers[0])!=std::string::npos;
+                        bool leak=false;
+                        for (size_t i=1;i<markers.size();++i)
+                            if (text.find(markers[i])!=std::string::npos) leak=true;
+                        trace(!leak && known==(turn!=2) ? "trial branch_match" : "trial branch_mismatch");
+                    }
+                } else {
+                    for (size_t i=0;i<turn;++i)
+                        if (text.find(markers[i])!=std::string::npos) trace("trial walk_other_marker");
+                    if (stage==73 && text.find(markers[turn])!=std::string::npos) trace("trial walk_recalled");
+                }
                 return move(stage+1,"walk_answer");
             }
             auto* bye=child(live.window,"ByeButton");
