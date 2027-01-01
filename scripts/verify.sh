@@ -16,3 +16,5 @@ for file in tests/native/*.lua; do luac -p "$file"; done
 python3 -B scripts/test_native_trial.py
 cargo build --locked --bin omwse
 python3 -B scripts/test_launcher.py target/debug/omwse
+c++ -std=c++20 -Wall -Wextra -Werror tests/field.cpp -o target/test-field
+target/test-field

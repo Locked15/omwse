@@ -1,5 +1,6 @@
 // Public MyGUI 3.4.3 widget adapter. The Rust library owns the mailbox.
 #include <MyGUI_Button.h>
+#include "field.hpp"
 #ifdef OMWSE_TEST
 #include <MyGUI_ListBox.h>
 #include <MyGUI_TabControl.h>
@@ -175,6 +176,8 @@ struct View {
 };
 class Extension final {
     View live;
+#include "field.inc"
+#include "editor.inc"
     Line expected;
     EditBox* expectedEndpoint=nullptr;
     Clock::time_point lineDeadline{};
@@ -207,6 +210,8 @@ class Extension final {
     static constexpr int chatHeight=108;
     bool hovered=false,disabled=false;
     void clear() {
+        resetField();
+        if (live.field) offer={};
         live={};
         submitted.clear();
         submittedScene.clear();
@@ -229,6 +234,8 @@ class Extension final {
     void deactivate(bool permanent=true) {
         expected={};
         disabled=permanent;
+        editorReset();
+        offer={};
         clear();
         // Reacquire widgets, including hidden windows. The old list may be gone.
         auto roots=Gui::getInstance().getEnumerator();
@@ -384,6 +391,7 @@ class Extension final {
     }
     void edited(EditBox* field) {
         if (field==live.field) {
+            offer={};
             draft.clear();
             cancelQueued();
             if (kind!="ask") cancelTicket();
@@ -421,6 +429,7 @@ class Extension final {
             }
     }
     void click(Widget* sender) {
+        offer={};
         if (disabled || !enabled || !draftsEnabled || queuedKind=="ask" || (ticket && kind=="ask") || snapshot()!=live) return;
         for (const auto& item:live.items) {
             if (item.capture!=sender || !usable(sender)) continue;
@@ -580,6 +589,10 @@ class Extension final {
                     trace("dialogue options="+std::to_string(live.items.size()));
                 }
             }
+            if (!live.field) {
+                editorFocus();
+                exchange();
+            } else if (openOfferedService()) return;
             readLine();
             if (live.field && !queuedKind.empty() && Clock::now()>=firstInput) {
                 auto operation=queuedKind;
